@@ -123,7 +123,7 @@ def web():
         """Check a job. Waits up to 40s. If still running, call again later.
         A first run can take over 10 minutes."""
         try:
-            name = modal.FunctionCall.from_id(job_id).get.aio(timeout=40)
+            name = await modal.FunctionCall.from_id(job_id).get.aio(timeout=40)
         except TimeoutError:
             return "Still running. Check again in a minute."
         except Exception as e:
