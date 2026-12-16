@@ -15,3 +15,4 @@ jobs:
           MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
           MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
           MCP_KEY: ${{ secrets.MCP_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}

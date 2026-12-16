@@ -5,67 +5,63 @@ import uuid
 
 import modal
 
+# TRELLIS.2 (microsoft/TRELLIS.2-4B) image-to-3D, served to Claude over MCP.
 app = modal.App("trellis-mcp")
 vol = modal.Volume.from_name("trellis-data", create_if_missing=True)
 DATA = "/data"
+TRELLIS2_COMMIT = "75fbf0183001ed9876c8dbb35de6b68552ee08bd"
+FLASH_ATTN_WHEEL = (
+    "https://github.com/Dao-AILab/flash-attention/releases/download/v2.7.4.post1/"
+    "flash_attn-2.7.4.post1+cu12torch2.6cxx11abiFALSE-cp311-cp311-linux_x86_64.whl")
 
 gpu_image = (
     modal.Image.from_registry(
-        "nvidia/cuda:11.8.0-devel-ubuntu22.04", add_python="3.11"
+        "nvidia/cuda:12.4.1-devel-ubuntu22.04", add_python="3.11"
     )
     .apt_install("git", "build-essential", "ninja-build", "libgl1",
-                 "libglib2.0-0", "libgomp1")
+                 "libglib2.0-0", "libgomp1", "libjpeg-dev")
     .env({
         "CC": "gcc", "CXX": "g++", "CUDA_HOME": "/usr/local/cuda",
-        "TORCH_CUDA_ARCH_LIST": "8.6", "FORCE_CUDA": "1", "MAX_JOBS": "4",
+        "TORCH_CUDA_ARCH_LIST": "8.9", "FORCE_CUDA": "1", "MAX_JOBS": "4",
     })
-    .pip_install("torch==2.4.0", "torchvision==0.19.0",
-                 index_url="https://download.pytorch.org/whl/cu118")
-    .pip_install("xformers==0.0.27.post2",
-                 index_url="https://download.pytorch.org/whl/cu118")
+    .pip_install("torch==2.6.0", "torchvision==0.21.0",
+                 index_url="https://download.pytorch.org/whl/cu124")
     .pip_install(
-        "setuptools<70", "wheel", "ninja", "numpy<2", "pillow", "imageio",
+        "setuptools>=64", "wheel", "ninja", "numpy<2", "pillow", "imageio",
         "imageio-ffmpeg", "tqdm", "easydict", "opencv-python-headless<4.11",
-        "scipy<1.14", "rembg==2.0.57", "onnxruntime<1.20", "trimesh",
-        "open3d==0.18.0", "xatlas", "pyvista<0.45", "pymeshfix<0.17",
-        "igraph", "transformers==4.46.3", "huggingface_hub<0.26",
-        "plyfile", "spconv-cu118",
+        "trimesh", "transformers==4.56.2", "huggingface_hub", "safetensors",
+        "accelerate", "pandas", "lpips", "zstandard", "kornia", "timm",
+        "einops", "plyfile", "scipy",
     )
+    .pip_install(FLASH_ATTN_WHEEL)
     .run_commands(
-        "pip install kaolin==0.17.0 -f https://nvidia-kaolin.s3.us-east-2."
-        "amazonaws.com/torch-2.4.0_cu118.html",
         "pip install git+https://github.com/EasternJournalist/utils3d.git"
         "@9a4eb15e4021b67b12c460c7057d642626897ec8",
-        "pip install --no-build-isolation "
-        "git+https://github.com/NVlabs/nvdiffrast.git@v0.3.3",
-        "git clone --recursive https://github.com/JeffreyXiang/diffoctreerast.git "
-        "/tmp/dor && pip install --no-build-isolation /tmp/dor",
-        "git clone https://github.com/autonomousvision/mip-splatting.git /tmp/mip "
-        "&& pip install --no-build-isolation "
-        "/tmp/mip/submodules/diff-gaussian-rasterization",
-        "git clone --recursive https://github.com/microsoft/TRELLIS.git /opt/TRELLIS",
-        "pip install 'numpy<2'",
+        "git clone -b v0.4.0 https://github.com/NVlabs/nvdiffrast.git /tmp/ext/nvdiffrast"
+        " && pip install /tmp/ext/nvdiffrast --no-build-isolation",
+        "git clone -b renderutils https://github.com/JeffreyXiang/nvdiffrec.git /tmp/ext/nvdiffrec"
+        " && pip install /tmp/ext/nvdiffrec --no-build-isolation",
+        "git clone --recursive https://github.com/JeffreyXiang/CuMesh.git /tmp/ext/CuMesh"
+        " && pip install /tmp/ext/CuMesh --no-build-isolation",
+        "git clone --recursive https://github.com/JeffreyXiang/FlexGEMM.git /tmp/ext/FlexGEMM"
+        " && pip install /tmp/ext/FlexGEMM --no-build-isolation",
+        "git clone https://github.com/microsoft/TRELLIS.2.git /opt/TRELLIS2"
+        f" && cd /opt/TRELLIS2 && git checkout {TRELLIS2_COMMIT}"
+        " && git submodule update --init --recursive"
+        " && pip install /opt/TRELLIS2/o-voxel --no-build-isolation",
     )
     .env({
-        "PYTHONPATH": "/opt/TRELLIS", "ATTN_BACKEND": "xformers",
-        "SPCONV_ALGO": "native", "HF_HOME": f"{DATA}/hf",
-        "TORCH_HOME": f"{DATA}/torch", "U2NET_HOME": f"{DATA}/u2net",
+        "PYTHONPATH": "/opt/TRELLIS2", "HF_HOME": f"{DATA}/hf",
+        "TORCH_HOME": f"{DATA}/torch",
         "TORCH_EXTENSIONS_DIR": f"{DATA}/torch_ext",
+        "OPENCV_IO_ENABLE_OPENEXR": "1",
+        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
     })
 )
 
 web_image = modal.Image.debian_slim(python_version="3.12").pip_install(
     "fastapi==0.115.14", "fastmcp==2.10.6", "pydantic==2.11.10"
 )
-
-
-def pick_simplify(mesh, target_faces=200_000):
-    # UV unwrapping (xatlas) is very slow past ~250k faces and was hanging,
-    # so keep about 200k faces whatever size the raw mesh is.
-    n = int(mesh.faces.shape[0])
-    r = max(0.5, min(0.95, 1 - target_faces / max(n, 1)))
-    print(f"Mesh has {n} faces, simplify={r:.2f}")
-    return r
 
 
 def cutout_plain_background(img):
@@ -95,55 +91,56 @@ def cutout_plain_background(img):
     return out
 
 
-@app.cls(image=gpu_image, gpu="A10G", volumes={DATA: vol}, timeout=1800,
-         scaledown_window=120, max_containers=1)
+@app.cls(image=gpu_image, gpu="L40S", volumes={DATA: vol}, timeout=1800,
+         scaledown_window=120, max_containers=1,
+         secrets=[modal.Secret.from_local_environ(["HF_TOKEN"])])
 class Trellis:
     @modal.enter()
     def load(self):
-        from trellis.pipelines import TrellisImageTo3DPipeline
-        self.pipe = TrellisImageTo3DPipeline.from_pretrained(
-            "microsoft/TRELLIS-image-large")
+        from trellis2.pipelines import rembg as rb
+        from trellis2.pipelines import Trellis2ImageTo3DPipeline
+        # The default remover (briaai/RMBG-2.0) is gated and non-commercial;
+        # use the open BiRefNet weights instead.
+        orig_init = rb.BiRefNet.__init__
+
+        def open_init(self_, model_name=None):
+            orig_init(self_, "ZhengPeng7/BiRefNet")
+        rb.BiRefNet.__init__ = open_init
+        self.pipe = Trellis2ImageTo3DPipeline.from_pretrained(
+            "microsoft/TRELLIS.2-4B")
         self.pipe.cuda()
-        # isnet keeps fine detail (leaves, hair) better than the default u2net
-        try:
-            import rembg
-            self.pipe.rembg_session = rembg.new_session("isnet-general-use")
-        except Exception as e:
-            print("isnet unavailable, using default remover:", e)
+        vol.commit()  # keep downloaded weights for next time
 
     @modal.method()
-    def run(self, image_url: str, extra_image_urls: list = None,
-            mirror_back: bool = False, seed: int = 1) -> str:
+    def run(self, image_url: str, seed: int = 1,
+            high_detail: bool = False) -> str:
         import io
         import urllib.request
-        from PIL import Image, ImageOps
-        from trellis.utils import postprocessing_utils
+        import o_voxel
+        from PIL import Image
 
-        def fetch(url):
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=30) as r:
-                raw = r.read(20_000_001)
-            if len(raw) > 20_000_000:
-                raise ValueError("Image is over 20 MB: " + url)
-            return cutout_plain_background(Image.open(io.BytesIO(raw)))
+        req = urllib.request.Request(image_url,
+                                     headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            raw = r.read(20_000_001)
+        if len(raw) > 20_000_000:
+            raise ValueError("Image is over 20 MB")
 
-        imgs = [fetch(image_url)] + [fetch(u) for u in (extra_image_urls or [])]
-        if mirror_back:
-            imgs.append(ImageOps.mirror(imgs[0]))
-        params = dict(seed=seed,
-                      sparse_structure_sampler_params={"steps": 40, "cfg_strength": 8.5},
-                      slat_sampler_params={"steps": 40, "cfg_strength": 4.0})
-        print(f"Building from {len(imgs)} image(s), seed={seed}, mirror_back={mirror_back}")
-        if len(imgs) == 1:
-            out = self.pipe.run(imgs[0], **params)
-        else:
-            out = self.pipe.run_multi_image(imgs, mode="stochastic", **params)
-        glb = postprocessing_utils.to_glb(
-            out["gaussian"][0], out["mesh"][0],
-            simplify=pick_simplify(out["mesh"][0]), texture_size=2048)
+        img = cutout_plain_background(Image.open(io.BytesIO(raw)))
+        ptype = "1536_cascade" if high_detail else "1024_cascade"
+        print(f"Generating: seed={seed}, pipeline={ptype}")
+        mesh = self.pipe.run(img, seed=seed, pipeline_type=ptype)[0]
+        mesh.simplify(16777216)  # nvdiffrast limit
+        glb = o_voxel.postprocess.to_glb(
+            vertices=mesh.vertices, faces=mesh.faces,
+            attr_volume=mesh.attrs, coords=mesh.coords,
+            attr_layout=mesh.layout, voxel_size=mesh.voxel_size,
+            aabb=[[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5]],
+            decimation_target=500000, texture_size=2048,
+            remesh=True, remesh_band=1, remesh_project=0, verbose=True)
         name = f"{uuid.uuid4().hex}.glb"
         os.makedirs(f"{DATA}/out", exist_ok=True)
-        glb.export(f"{DATA}/out/{name}")
+        glb.export(f"{DATA}/out/{name}", extension_webp=True)
         vol.commit()
         return name
 
@@ -165,29 +162,20 @@ def web():
     mcp = FastMCP("TRELLIS")
 
     @mcp.tool
-    def generate_3d(image_url: str, extra_image_urls: list[str] = [],
-                    mirror_back: bool = False, seed: int = 1) -> str:
-        """Start making a 3D model from a public https image URL.
-        extra_image_urls: other views of the SAME object (back, sides) to
-        guide the hidden parts. mirror_back: also use a left-right flipped
-        copy of the main image as a stand-in back view; good for roughly
-        symmetric things (trees, plants, vases, rocks), bad for things with a
-        distinct back (faces, characters, cars). seed: change it to get a
-        different guess for the hidden parts.
+    def generate_3d(image_url: str, seed: int = 1, high_detail: bool = False) -> str:
+        """Start making a 3D model (TRELLIS.2) from a public https image URL.
+        seed: change it to get a different guess for the hidden back/sides.
+        high_detail: finer geometry (1536 resolution), slower and costs more.
         Returns a job_id. Then call check_3d with it."""
-        urls = [image_url] + list(extra_image_urls)
-        if not all(u.startswith("https://") for u in urls):
-            return "Please provide https:// image URLs."
-        if len(urls) > 6:
-            return "Use at most 6 images."
-        call = Trellis().run.spawn(image_url, list(extra_image_urls),
-                                   mirror_back, int(seed))
+        if not image_url.startswith("https://"):
+            return "Please provide an https:// image URL."
+        call = Trellis().run.spawn(image_url, int(seed), bool(high_detail))
         return f"Started. job_id: {call.object_id}"
 
     @mcp.tool
     async def check_3d(job_id: str) -> str:
         """Check a job. Waits up to 40s. If still running, call again later.
-        A first run can take over 10 minutes."""
+        The very first run downloads the models and can take 15+ minutes."""
         try:
             name = await modal.FunctionCall.from_id(job_id).get.aio(timeout=40)
         except TimeoutError:
