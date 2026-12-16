@@ -4,31 +4,14 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     timeout-minutes: 90
-    env:
-      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
-      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Check token format
-        run: |
-          python - <<'EOF'
-          import os, re, sys
-          ok = True
-          for name, p in [("MODAL_TOKEN_ID", "ak-"), ("MODAL_TOKEN_SECRET", "as-")]:
-              v = os.environ.get(name, "")
-              if not v:
-                  msg = "is EMPTY or the name is misspelled"
-              elif v != v.strip():
-                  msg = "has a space or line break at the start or end"
-              elif not v.startswith(p):
-                  msg = "does not start with " + p
-              elif not re.fullmatch(p + r"[A-Za-z0-9]+", v):
-                  msg = "has extra text or characters in it"
-              else:
-                  msg = "format looks right"
-              ok = ok and msg == "format looks right"
-              print(name, msg)
-          sys.exit(0 if ok else 1)
+      - run: pip install "modal>=1.0,<2"
+      - run: modal deploy trellis_mcp.py
+        env:
+          MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+          MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+          MCP_KEY: ${{ secrets.MCP_KEY }}
