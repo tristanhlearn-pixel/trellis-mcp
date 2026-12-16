@@ -1,0 +1,12 @@
+name: Modal logs
+on: workflow_dispatch
+jobs:
+  logs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+    steps:
+      - run: pip install "modal>=1.0,<2"
+      - run: timeout 90 modal app logs trellis-mcp || true
