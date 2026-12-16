@@ -140,6 +140,7 @@ def web():
             got = request.headers.get("authorization", "")
             if not hmac.compare_digest(got.encode(), f"Bearer {key}".encode()):
                 return JSONResponse({"error": "unauthorized"}, status_code=401)
+        if request.scope["path"] == "/mcp": request.scope["path"] = "/mcp/"
         return await call_next(request)
 
     @api.get("/files/{name}")
