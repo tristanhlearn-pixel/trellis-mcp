@@ -112,23 +112,32 @@ class Trellis:
             print("isnet unavailable, using default remover:", e)
 
     @modal.method()
-    def run(self, image_url: str) -> str:
+    def run(self, image_url: str, extra_image_urls: list = None,
+            mirror_back: bool = False, seed: int = 1) -> str:
         import io
         import urllib.request
-        from PIL import Image
+        from PIL import Image, ImageOps
         from trellis.utils import postprocessing_utils
 
-        req = urllib.request.Request(image_url,
-                                     headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=30) as r:
-            raw = r.read(20_000_001)
-        if len(raw) > 20_000_000:
-            raise ValueError("Image is over 20 MB")
+        def fetch(url):
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=30) as r:
+                raw = r.read(20_000_001)
+            if len(raw) > 20_000_000:
+                raise ValueError("Image is over 20 MB: " + url)
+            return cutout_plain_background(Image.open(io.BytesIO(raw)))
 
-        img = cutout_plain_background(Image.open(io.BytesIO(raw)))
-        out = self.pipe.run(img, seed=1,
-                            sparse_structure_sampler_params={"steps": 40, "cfg_strength": 8.5},
-                            slat_sampler_params={"steps": 40, "cfg_strength": 4.0})
+        imgs = [fetch(image_url)] + [fetch(u) for u in (extra_image_urls or [])]
+        if mirror_back:
+            imgs.append(ImageOps.mirror(imgs[0]))
+        params = dict(seed=seed,
+                      sparse_structure_sampler_params={"steps": 40, "cfg_strength": 8.5},
+                      slat_sampler_params={"steps": 40, "cfg_strength": 4.0})
+        print(f"Building from {len(imgs)} image(s), seed={seed}, mirror_back={mirror_back}")
+        if len(imgs) == 1:
+            out = self.pipe.run(imgs[0], **params)
+        else:
+            out = self.pipe.run_multi_image(imgs, mode="stochastic", **params)
         glb = postprocessing_utils.to_glb(
             out["gaussian"][0], out["mesh"][0],
             simplify=pick_simplify(out["mesh"][0]), texture_size=2048)
@@ -156,12 +165,23 @@ def web():
     mcp = FastMCP("TRELLIS")
 
     @mcp.tool
-    def generate_3d(image_url: str) -> str:
+    def generate_3d(image_url: str, extra_image_urls: list[str] = [],
+                    mirror_back: bool = False, seed: int = 1) -> str:
         """Start making a 3D model from a public https image URL.
+        extra_image_urls: other views of the SAME object (back, sides) to
+        guide the hidden parts. mirror_back: also use a left-right flipped
+        copy of the main image as a stand-in back view; good for roughly
+        symmetric things (trees, plants, vases, rocks), bad for things with a
+        distinct back (faces, characters, cars). seed: change it to get a
+        different guess for the hidden parts.
         Returns a job_id. Then call check_3d with it."""
-        if not image_url.startswith("https://"):
-            return "Please provide an https:// image URL."
-        call = Trellis().run.spawn(image_url)
+        urls = [image_url] + list(extra_image_urls)
+        if not all(u.startswith("https://") for u in urls):
+            return "Please provide https:// image URLs."
+        if len(urls) > 6:
+            return "Use at most 6 images."
+        call = Trellis().run.spawn(image_url, list(extra_image_urls),
+                                   mirror_back, int(seed))
         return f"Started. job_id: {call.object_id}"
 
     @mcp.tool
