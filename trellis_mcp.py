@@ -83,11 +83,11 @@ class Trellis:
             raise ValueError("Image is over 20 MB")
 
         out = self.pipe.run(Image.open(io.BytesIO(raw)), seed=1,
-                            sparse_structure_sampler_params={"steps": 25},
-                            slat_sampler_params={"steps": 25})
+                            sparse_structure_sampler_params={"steps": 40, "cfg_strength": 8.5},
+                            slat_sampler_params={"steps": 40, "cfg_strength": 4.0})
         glb = postprocessing_utils.to_glb(
             out["gaussian"][0], out["mesh"][0],
-            simplify=0.80, texture_size=2048)
+            simplify=0.60, texture_size=2048)
         name = f"{uuid.uuid4().hex}.glb"
         os.makedirs(f"{DATA}/out", exist_ok=True)
         glb.export(f"{DATA}/out/{name}")
