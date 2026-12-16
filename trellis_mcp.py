@@ -50,6 +50,7 @@ gpu_image = (
         "PYTHONPATH": "/opt/TRELLIS", "ATTN_BACKEND": "xformers",
         "SPCONV_ALGO": "native", "HF_HOME": f"{DATA}/hf",
         "TORCH_HOME": f"{DATA}/torch", "U2NET_HOME": f"{DATA}/u2net",
+        "TORCH_EXTENSIONS_DIR": f"{DATA}/torch_ext",
     })
 )
 
@@ -58,7 +59,43 @@ web_image = modal.Image.debian_slim(python_version="3.12").pip_install(
 )
 
 
-@app.cls(image=gpu_image, gpu="A10G", volumes={DATA: vol}, timeout=900,
+def pick_simplify(mesh, target_faces=200_000):
+    # UV unwrapping (xatlas) is very slow past ~250k faces and was hanging,
+    # so keep about 200k faces whatever size the raw mesh is.
+    n = int(mesh.faces.shape[0])
+    r = max(0.5, min(0.95, 1 - target_faces / max(n, 1)))
+    print(f"Mesh has {n} faces, simplify={r:.2f}")
+    return r
+
+
+def cutout_plain_background(img):
+    """If the photo is on a plain white background, cut the object out
+    ourselves. The AI remover was chopping off thin parts like leaves."""
+    import numpy as np
+    from PIL import Image
+    from scipy import ndimage as nd
+    if img.mode == "RGBA" and img.getextrema()[3][0] < 255:
+        return img  # already has transparency
+    rgb = img.convert("RGB")
+    a = np.asarray(rgb).astype(int)
+    border = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+    if (border.min(1) > 230).mean() < 0.9:
+        return rgb  # not a plain white background, let TRELLIS handle it
+    fg = (a.min(2) < 215) | ((a.max(2) - a.min(2)) > 75)
+    fg = nd.binary_closing(fg, iterations=3)
+    lab, n = nd.label(fg)
+    if n == 0:
+        return rgb
+    fg = nd.binary_fill_holes(lab == (np.bincount(lab.ravel())[1:].argmax() + 1))
+    if fg.mean() < 0.02:
+        return rgb
+    out = rgb.convert("RGBA")
+    out.putalpha(Image.fromarray((fg * 255).astype("uint8")))
+    print("Plain background detected, used own cutout")
+    return out
+
+
+@app.cls(image=gpu_image, gpu="A10G", volumes={DATA: vol}, timeout=1800,
          scaledown_window=120, max_containers=1)
 class Trellis:
     @modal.enter()
@@ -67,6 +104,12 @@ class Trellis:
         self.pipe = TrellisImageTo3DPipeline.from_pretrained(
             "microsoft/TRELLIS-image-large")
         self.pipe.cuda()
+        # isnet keeps fine detail (leaves, hair) better than the default u2net
+        try:
+            import rembg
+            self.pipe.rembg_session = rembg.new_session("isnet-general-use")
+        except Exception as e:
+            print("isnet unavailable, using default remover:", e)
 
     @modal.method()
     def run(self, image_url: str) -> str:
@@ -82,12 +125,13 @@ class Trellis:
         if len(raw) > 20_000_000:
             raise ValueError("Image is over 20 MB")
 
-        out = self.pipe.run(Image.open(io.BytesIO(raw)), seed=1,
+        img = cutout_plain_background(Image.open(io.BytesIO(raw)))
+        out = self.pipe.run(img, seed=1,
                             sparse_structure_sampler_params={"steps": 40, "cfg_strength": 8.5},
                             slat_sampler_params={"steps": 40, "cfg_strength": 4.0})
         glb = postprocessing_utils.to_glb(
             out["gaussian"][0], out["mesh"][0],
-            simplify=0.60, texture_size=2048)
+            simplify=pick_simplify(out["mesh"][0]), texture_size=2048)
         name = f"{uuid.uuid4().hex}.glb"
         os.makedirs(f"{DATA}/out", exist_ok=True)
         glb.export(f"{DATA}/out/{name}")
