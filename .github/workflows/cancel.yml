@@ -1,0 +1,17 @@
+name: Cancel job
+on:
+  workflow_dispatch:
+    inputs:
+      job_id:
+        required: true
+jobs:
+  cancel:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      JOB_ID: ${{ inputs.job_id }}
+    steps:
+      - run: pip install "modal>=1.0,<2"
+      - run: python -c "import os, modal; modal.FunctionCall.from_id(os.environ['JOB_ID']).cancel(); print('cancelled', os.environ['JOB_ID'])"
