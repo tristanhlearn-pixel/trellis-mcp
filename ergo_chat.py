@@ -38,27 +38,29 @@ textarea{flex:1;resize:none;font:inherit;padding:10px 12px;border-radius:14px;bo
 form button{background:var(--acc);color:#1b1206;border:0;border-radius:14px;padding:0 16px;font:600 16px inherit}
 form button:disabled{opacity:.5}
 </style></head><body>
-<header><b>Ergo <span>●</span></b><button id="new" type="button">New chat</button></header>
+<header><b>Ergo <span>●</span></b><button id="k" type="button">Key</button><button id="new" type="button">New chat</button></header>
 <div id="log"><div id="empty">Your private Amazon Ergo.<br>Ask it anything.</div></div>
 <form id="f"><textarea id="q" rows="1" placeholder="Message Ergo"></textarea><button id="send">Send</button></form>
 <script>
 const $=id=>document.getElementById(id),log=$('log');
 const ls={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
 let msgs=ls.get('ergo_msgs',[]),busy=false;
-function pw(force){let p=ls.get('ergo_pw','');if(!p||force){p=prompt('Chat password')||'';ls.set('ergo_pw',p)}return p}
+function key(force){let k=ls.get('ergo_key','');if(!k||force){k=(prompt('Paste your OpenRouter key (starts with sk-or-). It stays on this phone.')||'').trim();ls.set('ergo_key',k)}return k}
 function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
 function fmt(s){return esc(s).replace(/```[\w-]*\n?([\s\S]*?)```/g,(_,c)=>'<pre>'+c+'</pre>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>').replace(/`([^`\n]+)`/g,'<code>$1</code>')}
 function bubble(role,html){$('empty')&&$('empty').remove();const d=document.createElement('div');d.className='m '+(role==='user'?'u':'a');d.innerHTML=html;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
 function render(){log.innerHTML='';if(!msgs.length){log.innerHTML='<div id="empty">Your private Amazon Ergo.<br>Ask it anything.</div>';return}for(const m of msgs)bubble(m.role,m.role==='user'?esc(m.content):fmt(m.content)+(m.cost?'<div class="meta">$'+m.cost.toFixed(4)+'</div>':''))}
 render();
+$('k').onclick=()=>key(true);
 $('new').onclick=()=>{if(busy)return;msgs=[];ls.set('ergo_msgs',msgs);render()};
 const q=$('q');q.addEventListener('input',()=>{q.style.height='auto';q.style.height=q.scrollHeight+'px'});
 $('f').onsubmit=async e=>{e.preventDefault();const text=q.value.trim();if(!text||busy)return;
  busy=true;$('send').disabled=true;q.value='';q.style.height='auto';
  msgs.push({role:'user',content:text});ls.set('ergo_msgs',msgs);bubble('user',esc(text));
  const b=bubble('assistant','<span class="think">Thinking…</span>');let out='',cost=0;
- try{const r=await fetch('api/chat',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+pw()},body:JSON.stringify({messages:msgs.map(({role,content})=>({role,content}))})});
-  if(r.status===401){pw(true);throw new Error('Wrong password. Tap Send again.')}
+ try{const r=await fetch('api/chat',{method:'POST',headers:{'content-type':'application/json','x-openrouter-key':key()},body:JSON.stringify({messages:msgs.map(({role,content})=>({role,content}))})});
+  if(r.status===401){key(true);throw new Error('Key missing or wrong. Tap Send again.')}
+  if(r.status===403)throw new Error('Blocked: not on your home WiFi.')
   if(!r.ok)throw new Error('Server error '+r.status);
   const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
   for(;;){const {value,done}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});
@@ -77,23 +79,47 @@ q.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!/iPhone|iPad|
 </script></body></html>"""
 
 
-@app.function(image=image, max_containers=1, timeout=900,
-              secrets=[modal.Secret.from_local_environ(
-                  ["OPENROUTER_API_KEY", "CHAT_PASSWORD"])])
+BLOCKED = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ergo</title><body style="font:17px -apple-system,system-ui;padding:40px 24px;text-align:center;background:#121512;color:#e9ece6">
+<h2>Home WiFi only</h2><p>This Ergo only works on the home network it was set up on.</p>
+<p style="color:#99a396;font-size:14px">At home and still seeing this? Turn off iCloud Private Relay for your WiFi: Settings &gt; WiFi &gt; (i) &gt; Limit IP Address Tracking.</p></body>"""
+
+
+lock = modal.Dict.from_name("ergo-chat-lock", create_if_missing=True)
+
+
+def network_of(ip: str) -> str:
+    # IPv6 phones rotate their address; the home network keeps its /64 prefix.
+    if ":" in ip:
+        return ":".join(ip.split(":")[:4])
+    return ip
+
+
+@app.function(image=image, max_containers=1, timeout=900)
 @modal.concurrent(max_inputs=10)
 @modal.asgi_app()
 def web():
-    import hmac
-
     import httpx
     from fastapi import FastAPI, Request
     from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 
-    password = os.environ["CHAT_PASSWORD"]
-    key = os.environ["OPENROUTER_API_KEY"]
-    if len(password) < 8:
-        raise RuntimeError("CHAT_PASSWORD must be at least 8 characters")
     api = FastAPI()
+
+    def caller_ip(req: Request) -> str:
+        fwd = req.headers.get("x-forwarded-for", "")
+        return (fwd.split(",")[0].strip() if fwd else "") or (req.client.host if req.client else "")
+
+    @api.middleware("http")
+    async def home_only(req: Request, call_next):
+        net = network_of(caller_ip(req))
+        home = await lock.get.aio("home")
+        if home is None:
+            await lock.put.aio("home", net)
+            print("Locked to first network:", net)
+        elif net != home:
+            print("Blocked network:", net)
+            return HTMLResponse(BLOCKED, status_code=403)
+        return await call_next(req)
 
     @api.get("/")
     def page():
@@ -101,9 +127,9 @@ def web():
 
     @api.post("/api/chat")
     async def chat(req: Request):
-        got = req.headers.get("authorization", "").encode()
-        if not hmac.compare_digest(got, f"Bearer {password}".encode()):
-            return JSONResponse({"error": "wrong password"}, status_code=401)
+        key = req.headers.get("x-openrouter-key", "").strip()
+        if not key.startswith("sk-or-"):
+            return JSONResponse({"error": "no key"}, status_code=401)
         body = await req.json()
         msgs = [{"role": m["role"], "content": str(m["content"])}
                 for m in body.get("messages", [])[-60:]
