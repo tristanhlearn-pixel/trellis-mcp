@@ -1,0 +1,127 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Ergo">
+<title>Ergo</title>
+<style>
+:root{--bg:#f4f5f2;--card:#fff;--fg:#1b1f1a;--mut:#667064;--line:#dfe3dc;--acc:#e08a1e;--accFg:#1b1206;--me:#1f2a22;--meFg:#f4f5f2;--chip:#eef0ea;color-scheme:light}
+@media (prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--fg:#e9ece6;--mut:#99a396;--line:#2c322c;--acc:#f0a03c;--accFg:#1b1206;--me:#e9ece6;--meFg:#121512;--chip:#232823;color-scheme:dark}}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden;
+padding:env(safe-area-inset-top) max(12px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left))}
+button{font:inherit;color:inherit;cursor:pointer}
+header{display:flex;align-items:center;gap:8px;padding:8px 0}
+header .t{flex:1;min-width:0;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ib{background:none;border:1px solid var(--line);border-radius:10px;padding:6px 11px;font-size:14px;white-space:nowrap}
+#log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:6px 0 12px;-webkit-overflow-scrolling:touch}
+.m{max-width:92%;padding:10px 13px;border-radius:16px;white-space:pre-wrap;overflow-wrap:anywhere}
+.u{align-self:flex-end;background:var(--me);color:var(--meFg);border-bottom-right-radius:5px}
+.a{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:5px}
+.a pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;overflow-x:auto;white-space:pre;font-size:13px;margin:6px 0}
+.a code{font-size:14px}
+.chip{align-self:flex-start;display:flex;align-items:center;gap:8px;background:var(--chip);border-radius:12px;padding:7px 10px;font-size:14px;max-width:92%}
+.chip .p{font-family:ui-monospace,Menlo,monospace;font-size:13px;overflow-wrap:anywhere}
+.chip button{background:var(--acc);color:var(--accFg);border:0;border-radius:8px;padding:4px 10px;font-size:13px;font-weight:600}
+.meta{font-size:12px;color:var(--mut);align-self:flex-start}
+.think{color:var(--mut);font-style:italic}
+.err{color:#c0392b}
+.empty{margin:auto;text-align:center;color:var(--mut);padding:24px}
+form{display:flex;gap:8px;padding:8px 0 calc(10px + env(safe-area-inset-bottom))}
+textarea{flex:1;resize:none;font:inherit;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:var(--card);color:var(--fg);max-height:40vh}
+#send{background:var(--acc);color:var(--accFg);border:0;border-radius:14px;padding:0 16px;font-weight:600}
+#send:disabled{opacity:.5}
+.sheet{position:fixed;inset:0;background:var(--bg);display:flex;flex-direction:column;z-index:5;
+padding:env(safe-area-inset-top) max(12px,env(safe-area-inset-right)) env(safe-area-inset-bottom) max(12px,env(safe-area-inset-left))}
+.list{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-bottom:12px}
+.row{display:flex;align-items:center;gap:8px;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px 12px}
+.row .n{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.row .s{font-size:12px;color:var(--mut)}
+.row.cur{border-color:var(--acc)}
+.dir{font-size:13px;color:var(--mut);margin:10px 2px 2px;display:flex;align-items:center;gap:8px}
+.dir span{flex:1}
+#pv{padding:0}
+#pv .bar{display:flex;gap:8px;align-items:center;padding:calc(env(safe-area-inset-top) + 6px) 12px 6px;background:var(--bg)}
+#pv .bar .t{flex:1;min-width:0;font-family:ui-monospace,Menlo,monospace;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#pv iframe{flex:1;border:0;width:100%;background:#fff}
+#code{flex:1;overflow:auto;margin:0;padding:12px;font:12px/1.45 ui-monospace,Menlo,monospace;white-space:pre;background:var(--card)}
+</style></head><body>
+<header><button class="ib" id="bChats">☰ Chats</button><div class="t" id="title">New chat</div><button class="ib" id="bFiles">Files</button><button class="ib" id="bNew">＋</button></header>
+<div id="log"></div>
+<form id="f"><textarea id="q" rows="1" placeholder="Message Ergo, or ask it to build an app"></textarea><button id="send">Send</button></form>
+
+<div class="sheet" id="sChats" hidden><header><b class="t">Chats</b><button class="ib" id="bKey">Key</button><button class="ib" data-close>Done</button></header><div class="list" id="chatList"></div></div>
+<div class="sheet" id="sFiles" hidden><header><b class="t">Files</b><button class="ib" data-close>Done</button></header><div class="list" id="fileList"></div></div>
+<div class="sheet" id="pv" hidden><div class="bar"><button class="ib" data-close>Close</button><div class="t" id="pvName"></div><button class="ib" id="pvCode">Code</button><button class="ib" id="pvDl">Download</button></div><iframe id="frame" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"></iframe><pre id="code" hidden></pre></div>
+
+<script>
+const $=id=>document.getElementById(id),log=$('log');
+const ls={get(k,d){try{const v=localStorage.getItem(k);return v==null?d:JSON.parse(v)}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
+let chatId=ls.get('ergo_chat',null),busy=false;
+function key(force){let k=ls.get('ergo_key','');if(!k||force){const n=(prompt('Paste your OpenRouter key (starts with sk-or-). It is saved on this phone.',k)||'').trim();if(n)k=n;ls.set('ergo_key',k)}return k}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const fmt=s=>esc(s).replace(/```[\w-]*\n?([\s\S]*?)```/g,(_,c)=>'<pre>'+c+'</pre>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>').replace(/`([^`\n]+)`/g,'<code>$1</code>');
+const isHtml=p=>/\.html?$/i.test(p);
+function add(cls,html){log.querySelector('.empty')?.remove();const d=document.createElement('div');d.className=cls;d.innerHTML=html;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
+function emptyState(){log.innerHTML='<div class="empty">Your private Amazon Ergo.<br>Chat, or ask it to build an app.<br><br><span style="font-size:14px">Try: “make a snake game for my phone”</span></div>'}
+const verb={write:'Wrote',edit:'Edited',delete:'Deleted',read:'Read'};
+function fileChip(e){const d=add('chip','<span>'+(verb[e.kind]||e.kind)+'</span><span class="p">'+esc(e.path)+'</span>'+(e.kind!=='delete'&&e.kind!=='read'&&isHtml(e.path)?'<button>Preview</button>':''));d.querySelector('button')?.addEventListener('click',()=>preview(e.path))}
+function renderChat(c){log.innerHTML='';$('title').textContent=c?c.title:'New chat';if(!c||!c.messages.length)return emptyState();
+ const seen={};for(const m of c.messages){
+  if(m.role==='user')add('m u',esc(m.content));
+  else if(m.role==='assistant'){for(const tc of m.tool_calls||[]){let a={};try{a=JSON.parse(tc.function.arguments)}catch{}const k=tc.function.name.replace('_file','');if(a.path&&k!=='list'&&k!=='read')fileChip({kind:k,path:a.path})}if(m.content)add('m a',fmt(m.content))}}
+ if(c.cost)add('meta','Chat total: $'+c.cost.toFixed(4))}
+async function api(p,o){const r=await fetch(p,o);if(r.status===403)throw new Error('Blocked: not on your home WiFi.');if(!r.ok)throw new Error('Error '+r.status);return r}
+async function openChat(id){chatId=id;ls.set('ergo_chat',id);if(!id)return renderChat(null);try{renderChat(await (await api('api/chats/'+id)).json())}catch(e){chatId=null;ls.set('ergo_chat',null);renderChat(null)}}
+openChat(chatId);
+
+$('bNew').onclick=()=>{if(!busy)openChat(null)};
+document.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>{b.closest('.sheet').hidden=true;if(b.closest('#pv'))$('frame').src='about:blank'});
+$('bKey').onclick=()=>key(true);
+
+$('bChats').onclick=async()=>{$('sChats').hidden=false;const L=$('chatList');L.innerHTML='<div class="empty">Loading…</div>';
+ try{const cs=await (await api('api/chats')).json();L.innerHTML='';if(!cs.length)L.innerHTML='<div class="empty">No chats yet.</div>';
+  for(const c of cs){const r=document.createElement('div');r.className='row'+(c.id===chatId?' cur':'');r.innerHTML='<div class="n">'+esc(c.title)+'<div class="s">'+new Date(c.updated*1000).toLocaleString()+'</div></div><button class="ib">Delete</button>';
+   r.querySelector('.n').onclick=()=>{$('sChats').hidden=true;openChat(c.id)};
+   r.querySelector('button').onclick=async ev=>{ev.stopPropagation();const b=ev.target;if(b.dataset.sure){await api('api/chats/'+c.id,{method:'DELETE'});if(c.id===chatId)openChat(null);r.remove()}else{b.dataset.sure=1;b.textContent='Sure?'}};
+   L.appendChild(r)}}catch(e){L.innerHTML='<div class="empty err">'+esc(e.message)+'</div>'}};
+
+$('bFiles').onclick=async()=>{$('sFiles').hidden=false;const L=$('fileList');L.innerHTML='<div class="empty">Loading…</div>';
+ try{const fs=await (await api('api/files')).json();L.innerHTML='';if(!fs.length)L.innerHTML='<div class="empty">No files yet. Ask Ergo to build something.</div>';
+  let last=null;for(const f of fs){const dir=f.path.includes('/')?f.path.slice(0,f.path.lastIndexOf('/')):'';
+   if(dir!==last){last=dir;const h=document.createElement('div');h.className='dir';h.innerHTML='<span>'+(dir?esc(dir)+'/':'(top level)')+'</span>'+(dir?'<a class="ib" href="zip?folder='+encodeURIComponent(dir)+'">Download .zip</a>':'');L.appendChild(h)}
+   const r=document.createElement('div');r.className='row';const name=f.path.slice(dir?dir.length+1:0);
+   r.innerHTML='<div class="n">'+esc(name)+'<div class="s">'+(f.size/1024).toFixed(1)+' KB</div></div>'+(isHtml(f.path)?'<button class="ib" data-a="pv">Preview</button>':'<button class="ib" data-a="code">View</button>')+'<a class="ib" href="dl/'+f.path.split('/').map(encodeURIComponent).join('/')+'">⤓</a><button class="ib" data-a="del">✕</button>';
+   r.querySelector('[data-a=pv]')?.addEventListener('click',()=>preview(f.path));
+   r.querySelector('[data-a=code]')?.addEventListener('click',()=>preview(f.path,true));
+   r.querySelector('[data-a=del]').onclick=async ev=>{const b=ev.target;if(b.dataset.sure){await api('api/file?path='+encodeURIComponent(f.path),{method:'DELETE'});r.remove()}else{b.dataset.sure=1;b.textContent='Sure?'}};
+   L.appendChild(r)}}catch(e){L.innerHTML='<div class="empty err">'+esc(e.message)+'</div>'}};
+
+let pvPath='';
+async function preview(path,codeOnly){pvPath=path;$('pv').hidden=false;$('pvName').textContent=path;const enc=path.split('/').map(encodeURIComponent).join('/');
+ $('pvDl').onclick=()=>{location.href='dl/'+enc};
+ if(codeOnly||!isHtml(path)){$('frame').hidden=true;$('code').hidden=false;$('pvCode').textContent='Code';$('code').textContent='Loading…';try{$('code').textContent=await (await api('api/file?path='+encodeURIComponent(path))).text()}catch(e){$('code').textContent=e.message}}
+ else{$('code').hidden=true;$('frame').hidden=false;$('pvCode').textContent='Code';$('frame').src='p/'+enc+'?t='+Date.now()}}
+$('pvCode').onclick=async()=>{if($('code').hidden){preview(pvPath,true);$('pvCode').textContent='App'}else if(isHtml(pvPath))preview(pvPath)};
+
+const q=$('q');q.addEventListener('input',()=>{q.style.height='auto';q.style.height=q.scrollHeight+'px'});
+q.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!/iPhone|iPad|Android/.test(navigator.userAgent)){e.preventDefault();$('f').requestSubmit()}});
+$('f').onsubmit=async e=>{e.preventDefault();const text=q.value.trim();if(!text||busy)return;const k=key();if(!k)return;
+ busy=true;$('send').disabled=true;q.value='';q.style.height='auto';add('m u',esc(text));
+ let wait=add('m a','<span class="think">Thinking…</span>'),got=false;
+ const done=()=>{wait?.remove();wait=null};
+ try{const r=await fetch('api/chat',{method:'POST',headers:{'content-type':'application/json','x-openrouter-key':k},body:JSON.stringify({chat_id:chatId,message:text})});
+  if(r.status===401){key(true);throw new Error('Key missing or wrong. Tap Send again.')}
+  if(r.status===403)throw new Error('Blocked: not on your home WiFi.');
+  if(!r.ok)throw new Error('Server error '+r.status);
+  const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
+  for(;;){const {value,done:d}=await rd.read();if(d)break;buf+=dec.decode(value,{stream:true});let i;
+   while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);if(!line.startsWith('data:'))continue;let ev;try{ev=JSON.parse(line.slice(5))}catch{continue}
+    if(ev.type==='chat'){chatId=ev.id;ls.set('ergo_chat',ev.id);$('title').textContent=ev.title}
+    else if(ev.type==='text'){done();add('m a',fmt(ev.text));got=true;wait=add('m a','<span class="think">Working…</span>')}
+    else if(ev.type==='file'){done();if(ev.kind!=='read')fileChip(ev);got=true;wait=add('m a','<span class="think">Working…</span>')}
+    else if(ev.type==='error'){done();add('m a','<span class="err">'+esc(ev.text)+'</span>');got=true}
+    else if(ev.type==='done'){done();if(ev.cost)add('meta','$'+ev.cost.toFixed(4))}}}
+  done();if(!got)add('m a','<span class="err">No reply. Try again.</span>');
+ }catch(x){done();add('m a','<span class="err">'+esc(x.message)+'</span>');q.value=text}
+ busy=false;$('send').disabled=false};
+</script></body></html>

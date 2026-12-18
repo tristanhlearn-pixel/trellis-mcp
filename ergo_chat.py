@@ -1,109 +1,207 @@
-"""Private Amazon Ergo chat: a phone-friendly page on Modal that talks to
-Ergo through OpenRouter. No GPU; scales to zero when idle."""
+"""Private Amazon Ergo chat with saved chats and a file system Ergo can build
+HTML apps in. Talks to Ergo through OpenRouter (key stays on the phone).
+Locked to the first network that opens it. No GPU; scales to zero."""
+import asyncio
+import io
 import json
+import mimetypes
 import os
+import posixpath
+import time
+import uuid
+import zipfile
 
 import modal
 
 app = modal.App("ergo-chat")
-image = modal.Image.debian_slim(python_version="3.12").pip_install(
-    "fastapi==0.115.14", "httpx==0.28.1")
+HERE = os.path.dirname(os.path.abspath(__file__))
+image = (modal.Image.debian_slim(python_version="3.12")
+         .pip_install("fastapi==0.115.14", "httpx==0.28.1")
+         .add_local_file(os.path.join(HERE, "ergo_page.html"), "/root/ergo_page.html"))
+vol = modal.Volume.from_name("ergo-data", create_if_missing=True)
+lock = modal.Dict.from_name("ergo-chat-lock", create_if_missing=True)
+DATA = os.environ.get("ERGO_DATA", "/data")
 MODEL = "amazon/ergo-1.0"
+MAX_STEPS = 30
+MAX_FILE = 2_000_000
 
-PAGE = r"""<!doctype html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="Ergo">
-<title>Ergo</title>
-<style>
-:root{--bg:#f4f5f2;--card:#fff;--fg:#1b1f1a;--mut:#667064;--line:#dfe3dc;--acc:#e08a1e;--me:#1f2a22;--meFg:#f4f5f2;color-scheme:light}
-@media (prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--fg:#e9ece6;--mut:#99a396;--line:#2c322c;--acc:#f0a03c;--me:#e9ece6;--meFg:#121512;color-scheme:dark}}
-*{box-sizing:border-box}html,body{height:100%;margin:0}
-body{background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,system-ui,sans-serif;display:flex;flex-direction:column;
-padding:env(safe-area-inset-top) max(12px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left))}
-header{display:flex;align-items:center;gap:8px;padding:10px 2px}
-header b{font-size:18px;flex:1}header b span{color:var(--acc)}
-header button{background:none;border:1px solid var(--line);color:var(--fg);border-radius:10px;padding:6px 12px;font:inherit;font-size:14px}
-#log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:10px;padding:6px 0 12px}
-.m{max-width:92%;padding:10px 13px;border-radius:16px;white-space:pre-wrap;word-wrap:break-word;overflow-wrap:anywhere}
-.u{align-self:flex-end;background:var(--me);color:var(--meFg);border-bottom-right-radius:5px}
-.a{align-self:flex-start;background:var(--card);border:1px solid var(--line);border-bottom-left-radius:5px}
-.a pre{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;overflow-x:auto;white-space:pre;font-size:13px;margin:6px 0}
-.meta{font-size:12px;color:var(--mut);margin-top:4px}
-.think{color:var(--mut);font-style:italic}
-.err{color:#c0392b}
-#empty{margin:auto;text-align:center;color:var(--mut);padding:24px}
-form{display:flex;gap:8px;padding:8px 0 calc(10px + env(safe-area-inset-bottom))}
-textarea{flex:1;resize:none;font:inherit;padding:10px 12px;border-radius:14px;border:1px solid var(--line);background:var(--card);color:var(--fg);max-height:40vh}
-form button{background:var(--acc);color:#1b1206;border:0;border-radius:14px;padding:0 16px;font:600 16px inherit}
-form button:disabled{opacity:.5}
-</style></head><body>
-<header><b>Ergo <span>●</span></b><button id="k" type="button">Key</button><button id="new" type="button">New chat</button></header>
-<div id="log"><div id="empty">Your private Amazon Ergo.<br>Ask it anything.</div></div>
-<form id="f"><textarea id="q" rows="1" placeholder="Message Ergo"></textarea><button id="send">Send</button></form>
-<script>
-const $=id=>document.getElementById(id),log=$('log');
-const ls={get(k,d){try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}};
-let msgs=ls.get('ergo_msgs',[]),busy=false;
-function key(force){let k=ls.get('ergo_key','');if(!k||force){k=(prompt('Paste your OpenRouter key (starts with sk-or-). It stays on this phone.')||'').trim();ls.set('ergo_key',k)}return k}
-function esc(s){return s.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}
-function fmt(s){return esc(s).replace(/```[\w-]*\n?([\s\S]*?)```/g,(_,c)=>'<pre>'+c+'</pre>').replace(/\*\*([^*\n]+)\*\*/g,'<b>$1</b>').replace(/`([^`\n]+)`/g,'<code>$1</code>')}
-function bubble(role,html){$('empty')&&$('empty').remove();const d=document.createElement('div');d.className='m '+(role==='user'?'u':'a');d.innerHTML=html;log.appendChild(d);log.scrollTop=log.scrollHeight;return d}
-function render(){log.innerHTML='';if(!msgs.length){log.innerHTML='<div id="empty">Your private Amazon Ergo.<br>Ask it anything.</div>';return}for(const m of msgs)bubble(m.role,m.role==='user'?esc(m.content):fmt(m.content)+(m.cost?'<div class="meta">$'+m.cost.toFixed(4)+'</div>':''))}
-render();
-$('k').onclick=()=>key(true);
-$('new').onclick=()=>{if(busy)return;msgs=[];ls.set('ergo_msgs',msgs);render()};
-const q=$('q');q.addEventListener('input',()=>{q.style.height='auto';q.style.height=q.scrollHeight+'px'});
-$('f').onsubmit=async e=>{e.preventDefault();const text=q.value.trim();if(!text||busy)return;
- busy=true;$('send').disabled=true;q.value='';q.style.height='auto';
- msgs.push({role:'user',content:text});ls.set('ergo_msgs',msgs);bubble('user',esc(text));
- const b=bubble('assistant','<span class="think">Thinking…</span>');let out='',cost=0;
- try{const r=await fetch('api/chat',{method:'POST',headers:{'content-type':'application/json','x-openrouter-key':key()},body:JSON.stringify({messages:msgs.map(({role,content})=>({role,content}))})});
-  if(r.status===401){key(true);throw new Error('Key missing or wrong. Tap Send again.')}
-  if(r.status===403)throw new Error('Blocked: not on your home WiFi.')
-  if(!r.ok)throw new Error('Server error '+r.status);
-  const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
-  for(;;){const {value,done}=await rd.read();if(done)break;buf+=dec.decode(value,{stream:true});
-   let i;while((i=buf.indexOf('\n'))>=0){const line=buf.slice(0,i).trim();buf=buf.slice(i+1);
-    if(!line.startsWith('data:'))continue;const d=line.slice(5).trim();if(d==='[DONE]')continue;
-    let j;try{j=JSON.parse(d)}catch{continue}
-    if(j.error)throw new Error(typeof j.error==='string'?j.error:(j.error.message||'Ergo error'));
-    const c=j.choices&&j.choices[0]&&j.choices[0].delta;if(c&&c.content){out+=c.content;b.innerHTML=fmt(out);log.scrollTop=log.scrollHeight}
-    if(j.usage&&j.usage.cost!=null)cost=j.usage.cost}}
-  if(!out)throw new Error('Ergo sent an empty reply. Try again.');
-  msgs.push({role:'assistant',content:out,cost});ls.set('ergo_msgs',msgs);
-  if(cost)b.innerHTML+='<div class="meta">$'+cost.toFixed(4)+'</div>';
- }catch(x){msgs.pop();ls.set('ergo_msgs',msgs);q.value=text;b.innerHTML='<span class="err">'+esc(x.message)+'</span>'}
- busy=false;$('send').disabled=false};
-q.addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey&&!/iPhone|iPad|Android/.test(navigator.userAgent)){e.preventDefault();$('f').requestSubmit()}});
-</script></body></html>"""
+SYSTEM = """You are Ergo, running in the user's private chat app on their phone.
+You have a file system (tools: list_files, read_file, write_file, edit_file, delete_file).
+When the user asks for an app, game, page, tool or anything visual, BUILD it as files:
+- Put each project in its own folder, e.g. snake-game/index.html.
+- Prefer ONE self-contained index.html with inline CSS and JS so it exports as a single file.
+  External scripts from cdnjs.cloudflare.com, cdn.jsdelivr.net or unpkg.com are OK.
+- Make it work well on a phone screen (touch controls, viewport meta, no hover-only UI).
+- To change an existing app, read_file first, then use edit_file for small changes.
+After building, reply briefly with what you made and the file path. The app shows Preview
+and Download buttons for every HTML file, so do not paste the whole code into the chat.
+For normal questions, just answer; don't create files unless it helps."""
 
+TOOLS = [
+    {"type": "function", "function": {
+        "name": "list_files", "description": "List files, optionally inside a folder.",
+        "parameters": {"type": "object", "properties": {
+            "folder": {"type": "string", "description": "Folder path, empty for all."}}}}},
+    {"type": "function", "function": {
+        "name": "read_file", "description": "Read a text file.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
+                       "required": ["path"]}}},
+    {"type": "function", "function": {
+        "name": "write_file", "description": "Create or overwrite a file with the full content.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"}, "content": {"type": "string"}},
+            "required": ["path", "content"]}}},
+    {"type": "function", "function": {
+        "name": "edit_file",
+        "description": "Replace exact text in a file. old_text must appear exactly once.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string"}, "old_text": {"type": "string"},
+            "new_text": {"type": "string"}}, "required": ["path", "old_text", "new_text"]}}},
+    {"type": "function", "function": {
+        "name": "delete_file", "description": "Delete a file.",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}},
+                       "required": ["path"]}}},
+]
 
 BLOCKED = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ergo</title><body style="font:17px -apple-system,system-ui;padding:40px 24px;text-align:center;background:#121512;color:#e9ece6">
 <h2>Home WiFi only</h2><p>This Ergo only works on the home network it was set up on.</p>
 <p style="color:#99a396;font-size:14px">At home and still seeing this? Turn off iCloud Private Relay for your WiFi: Settings &gt; WiFi &gt; (i) &gt; Limit IP Address Tracking.</p></body>"""
 
-
-lock = modal.Dict.from_name("ergo-chat-lock", create_if_missing=True)
+SANDBOX_CSP = "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads"
 
 
 def network_of(ip: str) -> str:
-    # IPv6 phones rotate their address; the home network keeps its /64 prefix.
-    if ":" in ip:
+    if ":" in ip:  # IPv6 rotates; keep the /64 network
         return ":".join(ip.split(":")[:4])
     return ip
 
 
-@app.function(image=image, max_containers=1, timeout=900)
-@modal.concurrent(max_inputs=10)
+def files_root():
+    return os.path.join(DATA, "files")
+
+
+def chats_root():
+    return os.path.join(DATA, "chats")
+
+
+def safe_path(p: str) -> str:
+    p = (p or "").replace("\\", "/").strip().lstrip("/")
+    p = posixpath.normpath(p) if p else ""
+    if p in ("", ".") or p.startswith("..") or "/../" in f"/{p}/":
+        raise ValueError(f"Bad path: {p!r}")
+    return p
+
+
+def commit():
+    try:
+        vol.commit()
+    except Exception as e:
+        print("commit skipped:", type(e).__name__)
+
+
+def list_all(folder: str = ""):
+    root = files_root()
+    base = os.path.join(root, safe_path(folder)) if folder else root
+    out = []
+    if os.path.isdir(base):
+        for d, _, fs in os.walk(base):
+            for f in fs:
+                full = os.path.join(d, f)
+                out.append({"path": os.path.relpath(full, root).replace(os.sep, "/"),
+                            "size": os.path.getsize(full),
+                            "modified": os.path.getmtime(full)})
+    return sorted(out, key=lambda x: x["path"])
+
+
+def run_tool(name: str, args: dict):
+    """Returns (result_text, event_dict_or_None)."""
+    root = files_root()
+    try:
+        if name == "list_files":
+            items = list_all(args.get("folder", ""))
+            return (json.dumps([f"{i['path']} ({i['size']} bytes)" for i in items]) or "[]",
+                    None)
+        path = safe_path(args.get("path", ""))
+        full = os.path.join(root, path)
+        if name == "read_file":
+            with open(full, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+            return (text[:200_000], {"kind": "read", "path": path})
+        if name == "write_file":
+            content = str(args.get("content", ""))
+            if len(content.encode()) > MAX_FILE:
+                return ("Error: file too large (2 MB max).", None)
+            os.makedirs(os.path.dirname(full) or root, exist_ok=True)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(content)
+            commit()
+            return (f"Wrote {path} ({len(content)} chars).", {"kind": "write", "path": path})
+        if name == "edit_file":
+            with open(full, encoding="utf-8") as f:
+                text = f.read()
+            old = str(args.get("old_text", ""))
+            n = text.count(old) if old else 0
+            if n != 1:
+                return (f"Error: old_text found {n} times; it must appear exactly once. "
+                        "read_file and copy the exact text.", None)
+            with open(full, "w", encoding="utf-8") as f:
+                f.write(text.replace(old, str(args.get("new_text", "")), 1))
+            commit()
+            return (f"Edited {path}.", {"kind": "edit", "path": path})
+        if name == "delete_file":
+            os.remove(full)
+            commit()
+            return (f"Deleted {path}.", {"kind": "delete", "path": path})
+        return (f"Error: unknown tool {name}", None)
+    except FileNotFoundError:
+        return ("Error: file not found.", None)
+    except Exception as e:
+        return (f"Error: {e}", None)
+
+
+async def call_model(key: str, messages: list) -> dict:
+    import httpx
+    async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=20)) as c:
+        r = await c.post("https://openrouter.ai/api/v1/chat/completions",
+                         headers={"Authorization": f"Bearer {key}", "X-Title": "Ergo chat"},
+                         json={"model": MODEL, "messages": messages, "tools": TOOLS,
+                               "usage": {"include": True}})
+    if r.status_code != 200:
+        raise RuntimeError(f"OpenRouter {r.status_code}: {r.text[:400]}")
+    j = r.json()
+    if j.get("error"):
+        raise RuntimeError(str(j["error"].get("message", j["error"])))
+    return j
+
+
+def load_chat(cid: str):
+    p = os.path.join(chats_root(), f"{cid}.json")
+    if not os.path.exists(p):
+        return None
+    with open(p) as f:
+        return json.load(f)
+
+
+def save_chat(chat: dict):
+    os.makedirs(chats_root(), exist_ok=True)
+    chat["updated"] = time.time()
+    with open(os.path.join(chats_root(), f"{chat['id']}.json"), "w") as f:
+        json.dump(chat, f)
+    commit()
+
+
+@app.function(image=image, volumes={DATA: vol}, max_containers=1, timeout=1800)
+@modal.concurrent(max_inputs=20)
 @modal.asgi_app()
 def web():
-    import httpx
     from fastapi import FastAPI, Request
-    from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
+    from fastapi.responses import (HTMLResponse, JSONResponse, Response,
+                                   StreamingResponse)
 
     api = FastAPI()
+    page_path = "/root/ergo_page.html" if os.path.exists("/root/ergo_page.html") \
+        else os.path.join(HERE, "ergo_page.html")
 
     def caller_ip(req: Request) -> str:
         fwd = req.headers.get("x-forwarded-for", "")
@@ -123,7 +221,36 @@ def web():
 
     @api.get("/")
     def page():
-        return HTMLResponse(PAGE)
+        with open(page_path) as f:
+            return HTMLResponse(f.read())
+
+    # ---------- chats ----------
+    @api.get("/api/chats")
+    def chats():
+        out = []
+        if os.path.isdir(chats_root()):
+            for fn in os.listdir(chats_root()):
+                if fn.endswith(".json"):
+                    try:
+                        c = load_chat(fn[:-5])
+                        out.append({"id": c["id"], "title": c.get("title", "Chat"),
+                                    "updated": c.get("updated", 0)})
+                    except Exception:
+                        pass
+        return sorted(out, key=lambda c: -c["updated"])
+
+    @api.get("/api/chats/{cid}")
+    def chat_get(cid: str):
+        c = load_chat(cid) if cid.isalnum() else None
+        return c or JSONResponse({"error": "not found"}, status_code=404)
+
+    @api.delete("/api/chats/{cid}")
+    def chat_delete(cid: str):
+        p = os.path.join(chats_root(), f"{cid}.json")
+        if cid.isalnum() and os.path.exists(p):
+            os.remove(p)
+            commit()
+        return {"ok": True}
 
     @api.post("/api/chat")
     async def chat(req: Request):
@@ -131,32 +258,125 @@ def web():
         if not key.startswith("sk-or-"):
             return JSONResponse({"error": "no key"}, status_code=401)
         body = await req.json()
-        msgs = [{"role": m["role"], "content": str(m["content"])}
-                for m in body.get("messages", [])[-60:]
-                if m.get("role") in ("user", "assistant")]
+        cid = str(body.get("chat_id") or "")
+        c = load_chat(cid) if cid.isalnum() else None
+        if not c:
+            text0 = str(body.get("message", ""))
+            c = {"id": uuid.uuid4().hex, "title": text0[:48] or "Chat",
+                 "messages": [], "cost": 0}
+        c["messages"].append({"role": "user", "content": str(body.get("message", ""))})
+        save_chat(c)
 
         async def stream():
-            payload = {"model": MODEL, "messages": msgs, "stream": True,
-                       "usage": {"include": True}}
+            def ev(d):
+                return "data: " + json.dumps(d) + "\n\n"
+            yield ev({"type": "chat", "id": c["id"], "title": c["title"]})
+            total = 0.0
             try:
-                async with httpx.AsyncClient(timeout=httpx.Timeout(600, connect=20)) as c:
-                    async with c.stream(
-                            "POST", "https://openrouter.ai/api/v1/chat/completions",
-                            headers={"Authorization": f"Bearer {key}",
-                                     "X-Title": "Ergo chat"},
-                            json=payload) as r:
-                        if r.status_code != 200:
-                            text = (await r.aread()).decode(errors="replace")[:400]
-                            yield "data: " + json.dumps(
-                                {"error": f"OpenRouter {r.status_code}: {text}"}) + "\n\n"
-                            return
-                        async for line in r.aiter_lines():
-                            if line.startswith("data:"):
-                                yield line + "\n\n"
+                for _ in range(MAX_STEPS):
+                    msgs = [{"role": "system", "content": SYSTEM}] + c["messages"][-80:]
+                    task = asyncio.create_task(call_model(key, msgs))
+                    while not task.done():
+                        try:
+                            await asyncio.wait_for(asyncio.shield(task), 15)
+                        except asyncio.TimeoutError:
+                            yield ": ping\n\n"
+                    j = task.result()
+                    total += float((j.get("usage") or {}).get("cost") or 0)
+                    m = j["choices"][0]["message"]
+                    m = {k: v for k, v in m.items() if v not in (None, "", [])
+                         and k not in ("refusal",)}
+                    m["role"] = "assistant"
+                    c["messages"].append(m)
+                    if m.get("content"):
+                        yield ev({"type": "text", "text": m["content"]})
+                    calls = m.get("tool_calls") or []
+                    if not calls:
+                        break
+                    for tc in calls:
+                        fn = tc.get("function", {})
+                        try:
+                            args = json.loads(fn.get("arguments") or "{}")
+                        except Exception:
+                            args = {}
+                        result, event = run_tool(fn.get("name", ""), args)
+                        c["messages"].append({"role": "tool", "tool_call_id": tc.get("id"),
+                                              "content": result})
+                        if event:
+                            yield ev({"type": "file", **event})
+                    save_chat(c)
+                else:
+                    yield ev({"type": "text", "text": "(Stopped after many steps. Say 'continue' to keep going.)"})
             except Exception as e:
-                yield "data: " + json.dumps({"error": f"{type(e).__name__}: {e}"}) + "\n\n"
+                yield ev({"type": "error", "text": str(e)})
+            c["cost"] = c.get("cost", 0) + total
+            save_chat(c)
+            yield ev({"type": "done", "cost": total})
 
         return StreamingResponse(stream(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache"})
+                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+
+    # ---------- files ----------
+    @api.get("/api/files")
+    def files():
+        return list_all()
+
+    @api.get("/api/file")
+    def file_text(path: str):
+        try:
+            full = os.path.join(files_root(), safe_path(path))
+            with open(full, encoding="utf-8", errors="replace") as f:
+                return Response(f.read(), media_type="text/plain; charset=utf-8")
+        except Exception:
+            return JSONResponse({"error": "not found"}, status_code=404)
+
+    @api.delete("/api/file")
+    def file_delete(path: str):
+        try:
+            os.remove(os.path.join(files_root(), safe_path(path)))
+            commit()
+        except Exception:
+            pass
+        return {"ok": True}
+
+    def serve(path: str, download: bool):
+        try:
+            p = safe_path(path)
+        except ValueError:
+            return Response("Bad path", status_code=400)
+        full = os.path.join(files_root(), p)
+        if os.path.isdir(full):
+            full = os.path.join(full, "index.html")
+        if not os.path.isfile(full):
+            return Response("Not found", status_code=404)
+        with open(full, "rb") as f:
+            data = f.read()
+        mt = mimetypes.guess_type(full)[0] or "application/octet-stream"
+        h = {"Content-Security-Policy": SANDBOX_CSP, "Cache-Control": "no-store"}
+        if download:
+            h["Content-Disposition"] = f'attachment; filename="{os.path.basename(full)}"'
+        return Response(data, media_type=mt, headers=h)
+
+    @api.get("/p/{path:path}")
+    def preview(path: str):
+        return serve(path, False)
+
+    @api.get("/dl/{path:path}")
+    def download(path: str):
+        return serve(path, True)
+
+    @api.get("/zip")
+    def zip_folder(folder: str):
+        try:
+            items = list_all(folder)
+        except ValueError:
+            return Response("Bad path", status_code=400)
+        buf = io.BytesIO()
+        with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+            for i in items:
+                z.write(os.path.join(files_root(), i["path"]), i["path"])
+        name = (safe_path(folder).replace("/", "-")) + ".zip"
+        return Response(buf.getvalue(), media_type="application/zip",
+                        headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
     return api
