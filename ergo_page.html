@@ -6,6 +6,7 @@
 <style>
 :root{--bg:#f4f5f2;--card:#fff;--fg:#1b1f1a;--mut:#667064;--line:#dfe3dc;--acc:#e08a1e;--accFg:#1b1206;--me:#1f2a22;--meFg:#f4f5f2;--chip:#eef0ea;color-scheme:light}
 @media (prefers-color-scheme:dark){:root{--bg:#121512;--card:#1b1f1b;--fg:#e9ece6;--mut:#99a396;--line:#2c322c;--acc:#f0a03c;--accFg:#1b1206;--me:#e9ece6;--meFg:#121512;--chip:#232823;color-scheme:dark}}
+[hidden]{display:none!important}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
 body{background:var(--bg);color:var(--fg);font:16px/1.5 -apple-system,system-ui,sans-serif;display:flex;flex-direction:column;overflow:hidden;
 padding:env(safe-area-inset-top) max(12px,env(safe-area-inset-right)) 0 max(12px,env(safe-area-inset-left))}
@@ -97,7 +98,7 @@ $('bFiles').onclick=async()=>{$('sFiles').hidden=false;const L=$('fileList');L.i
    L.appendChild(r)}}catch(e){L.innerHTML='<div class="empty err">'+esc(e.message)+'</div>'}};
 
 let pvPath='';
-async function preview(path,codeOnly){pvPath=path;$('pv').hidden=false;$('pvName').textContent=path;const enc=path.split('/').map(encodeURIComponent).join('/');
+async function preview(path,codeOnly){if(!path)return;pvPath=path;$('pv').hidden=false;$('pvName').textContent=path;const enc=path.split('/').map(encodeURIComponent).join('/');
  $('pvDl').onclick=()=>{location.href='dl/'+enc};
  if(codeOnly||!isHtml(path)){$('frame').hidden=true;$('code').hidden=false;$('pvCode').textContent='Code';$('code').textContent='Loading…';try{$('code').textContent=await (await api('api/file?path='+encodeURIComponent(path))).text()}catch(e){$('code').textContent=e.message}}
  else{$('code').hidden=true;$('frame').hidden=false;$('pvCode').textContent='Code';$('frame').src='p/'+enc+'?t='+Date.now()}}
