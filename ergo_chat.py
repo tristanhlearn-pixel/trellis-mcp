@@ -160,6 +160,16 @@ def run_tool(name: str, args: dict):
         return (f"Error: {e}", None)
 
 
+def file_overview() -> str:
+    items = list_all()
+    if not items:
+        return "\n\nThe file system is empty right now."
+    lines = [f"- {i['path']} ({i['size']} bytes)" for i in items[:300]]
+    more = f"\n...and {len(items) - 300} more" if len(items) > 300 else ""
+    return ("\n\nFiles saved from earlier chats (they persist between chats; "
+            "read_file before changing one):\n" + "\n".join(lines) + more)
+
+
 async def call_model(key: str, messages: list) -> dict:
     import httpx
     async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=20)) as c:
@@ -274,7 +284,7 @@ def web():
             total = 0.0
             try:
                 for _ in range(MAX_STEPS):
-                    msgs = [{"role": "system", "content": SYSTEM}] + c["messages"][-80:]
+                    msgs = [{"role": "system", "content": SYSTEM + file_overview()}] + c["messages"][-80:]
                     task = asyncio.create_task(call_model(key, msgs))
                     while not task.done():
                         try:
