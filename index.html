@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>NULL//STRIKE</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --g:#00ff7a; --r:#ff2a55; --c:#27e8ff; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:#000; overflow:hidden; color:var(--g); font-family:"Courier New",monospace; user-select:none; }
+  #game { position:fixed; inset:0; }
+  #game canvas { display:block; width:100%; height:100%; transition:filter .3s; }
+  body.oc #game canvas { filter:hue-rotate(110deg) saturate(1.6) contrast(1.1); }
+  .scan { position:fixed; inset:0; pointer-events:none; background:repeating-linear-gradient(0deg,rgba(0,0,0,.18) 0 1px,transparent 1px 3px); mix-blend-mode:multiply; }
+  #vig { position:fixed; inset:0; pointer-events:none; opacity:0; background:radial-gradient(ellipse at center,transparent 45%,rgba(255,20,60,.75) 100%); }
+  #cross { position:fixed; left:50%; top:50%; width:0; height:0; pointer-events:none; transition:opacity .15s; }
+  #cross i { position:absolute; background:var(--g); box-shadow:0 0 6px var(--g); }
+  #cross i:nth-child(1){ left:-1px; top:-16px; width:2px; height:9px; }
+  #cross i:nth-child(2){ left:-1px; top:7px;   width:2px; height:9px; }
+  #cross i:nth-child(3){ left:-16px; top:-1px; width:9px; height:2px; }
+  #cross i:nth-child(4){ left:7px;   top:-1px; width:9px; height:2px; }
+  body.ads #cross { opacity:0; }
+  #hit { position:fixed; left:50%; top:50%; width:26px; height:26px; margin:-13px 0 0 -13px; pointer-events:none; opacity:0; transform:rotate(45deg); }
+  #hit::before,#hit::after { content:""; position:absolute; background:#fff; }
+  #hit::before { left:12px; top:0; width:2px; height:26px; }
+  #hit::after  { left:0; top:12px; width:26px; height:2px; }
+  #hit.head::before,#hit.head::after { background:var(--r); }
+  .hud { position:fixed; pointer-events:none; text-shadow:0 0 8px currentColor; }
+  #tl { top:18px; left:22px; font-size:15px; line-height:1.6; }
+  #tl b { font-size:22px; }
+  #feed { top:18px; right:22px; text-align:right; font-size:14px; color:var(--c); }
+  #feed div { animation:fade 3s forwards; }
+  @keyframes fade { 0%,70%{opacity:1} 100%{opacity:0} }
+  #bl { bottom:24px; left:22px; width:260px; }
+  .bar { height:10px; border:1px solid currentColor; margin-top:6px; position:relative; }
+  .bar > div { height:100%; background:currentColor; width:100%; transition:width .1s; }
+  #hpwrap { color:var(--g); font-size:15px; }
+  #ocwrap { color:var(--c); font-size:13px; margin-top:12px; }
+  #ocwrap.ready { animation:pulse .6s infinite alternate; }
+  @keyframes pulse { to { text-shadow:0 0 16px var(--c); opacity:.6; } }
+  #br { bottom:24px; right:28px; text-align:right; }
+  #ammo { font-size:54px; line-height:1; }
+  #res { font-size:18px; opacity:.8; }
+  #rel { font-size:14px; color:var(--r); height:18px; }
+  #banner { top:22%; left:0; right:0; text-align:center; font-size:44px; letter-spacing:.25em; opacity:0; transition:opacity .4s; color:var(--c); }
+  #banner.show { opacity:1; }
+  .ov { position:fixed; inset:0; display:flex; flex-direction:column; align-items:center; justify-content:center; background:rgba(0,8,4,.86); text-align:center; cursor:pointer; z-index:5; }
+  .ov.hide { display:none; }
+  .ov h1 { font-size:clamp(40px,8vw,92px); margin:0; letter-spacing:.12em; text-shadow:0 0 22px var(--g); }
+  .ov h1 span { color:var(--r); text-shadow:0 0 22px var(--r); }
+  .ov p { margin:8px 0; opacity:.85; }
+  .ov .btn { margin-top:22px; border:1px solid var(--g); padding:12px 34px; font-size:18px; letter-spacing:.2em; animation:pulse .8s infinite alternate; }
+  .keys { margin-top:20px; font-size:14px; line-height:1.8; opacity:.8; }
+  .keys b { color:var(--c); }
+  #dead h1 { color:var(--r); text-shadow:0 0 22px var(--r); }
+</style>
+</head>
+<body>
+<div id="game"></div>
+<div class="scan"></div>
+<div id="vig"></div>
+<div id="cross"><i></i><i></i><i></i><i></i></div>
+<div id="hit"></div>
+
+<div class="hud" id="tl">WAVE <b id="wave">0</b><br>SCORE <b id="score">0</b></div>
+<div class="hud" id="feed"></div>
+<div class="hud" id="bl">
+  <div id="hpwrap">INTEGRITY <span id="hpt">100</span><div class="bar"><div id="hpf"></div></div></div>
+  <div id="ocwrap">OVERCLOCK [Q] <span id="oct">0%</span><div class="bar"><div id="ocf" style="width:0"></div></div></div>
+</div>
+<div class="hud" id="br"><div id="rel"></div><div id="ammo">30</div><div id="res">/ 180</div></div>
+<div class="hud" id="banner"></div>
+
+<div class="ov" id="menu">
+  <h1>NULL<span>//</span>STRIKE</h1>
+  <p id="menusub">Purge the corrupted. Survive the waves.</p>
+  <div class="btn">CLICK TO DEPLOY</div>
+  <div class="keys">
+    <b>WASD</b> move &nbsp; <b>SHIFT</b> sprint &nbsp; <b>SPACE</b> jump<br>
+    <b>MOUSE</b> aim &nbsp; <b>LMB</b> fire &nbsp; <b>RMB</b> aim down sights<br>
+    <b>R</b> reload &nbsp; <b>Q</b> overclock (slows enemies, kills charge it)
+  </div>
+</div>
+<div class="ov hide" id="dead">
+  <h1>SYSTEM FAILURE</h1>
+  <p>WAVE <b id="dw">0</b> &nbsp;|&nbsp; SCORE <b id="ds">0</b> &nbsp;|&nbsp; BEST <b id="db">0</b></p>
+  <div class="btn">CLICK TO REBOOT</div>
+</div>
+
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module" src="./src/main.js"></script>
+</body>
+</html>
