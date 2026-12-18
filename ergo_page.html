@@ -71,7 +71,7 @@ function renderChat(c){log.innerHTML='';$('title').textContent=c?c.title:'New ch
   if(m.role==='user')add('m u',esc(m.content));
   else if(m.role==='assistant'){for(const tc of m.tool_calls||[]){let a={};try{a=JSON.parse(tc.function.arguments)}catch{}const k=tc.function.name.replace('_file','');if(a.path&&k!=='list'&&k!=='read')fileChip({kind:k,path:a.path})}if(m.content)add('m a',fmt(m.content))}}
  if(c.cost)add('meta','Chat total: $'+c.cost.toFixed(4))}
-async function api(p,o){const r=await fetch(p,o);if(r.status===403)throw new Error('Blocked: not on your home WiFi.');if(!r.ok)throw new Error('Error '+r.status);return r}
+async function api(p,o){const r=await fetch(p,o);if(!r.ok)throw new Error('Error '+r.status);return r}
 async function openChat(id){chatId=id;ls.set('ergo_chat',id);if(!id)return renderChat(null);try{renderChat(await (await api('api/chats/'+id)).json())}catch(e){chatId=null;ls.set('ergo_chat',null);renderChat(null)}}
 openChat(chatId);
 
@@ -112,7 +112,7 @@ $('f').onsubmit=async e=>{e.preventDefault();const text=q.value.trim();if(!text|
  const done=()=>{wait?.remove();wait=null};
  try{const r=await fetch('api/chat',{method:'POST',headers:{'content-type':'application/json','x-openrouter-key':k},body:JSON.stringify({chat_id:chatId,message:text})});
   if(r.status===401){key(true);throw new Error('Key missing or wrong. Tap Send again.')}
-  if(r.status===403)throw new Error('Blocked: not on your home WiFi.');
+  
   if(!r.ok)throw new Error('Server error '+r.status);
   const rd=r.body.getReader(),dec=new TextDecoder();let buf='';
   for(;;){const {value,done:d}=await rd.read();if(d)break;buf+=dec.decode(value,{stream:true});let i;

@@ -2,6 +2,8 @@
 HTML apps in. Talks to Ergo through OpenRouter (key stays on the phone).
 Locked to the first network that opens it. No GPU; scales to zero."""
 import asyncio
+import contextvars
+import hashlib
 import io
 import json
 import mimetypes
@@ -19,7 +21,6 @@ image = (modal.Image.debian_slim(python_version="3.12")
          .pip_install("fastapi==0.115.14", "httpx==0.28.1")
          .add_local_file(os.path.join(HERE, "ergo_page.html"), "/root/ergo_page.html"))
 vol = modal.Volume.from_name("ergo-data", create_if_missing=True)
-lock = modal.Dict.from_name("ergo-chat-lock", create_if_missing=True)
 DATA = os.environ.get("ERGO_DATA", "/data")
 MODEL = "amazon/ergo-1.0"
 MAX_STEPS = 30
@@ -63,11 +64,6 @@ TOOLS = [
                        "required": ["path"]}}},
 ]
 
-BLOCKED = """<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Ergo</title><body style="font:17px -apple-system,system-ui;padding:40px 24px;text-align:center;background:#121512;color:#e9ece6">
-<h2>Home WiFi only</h2><p>This Ergo only works on the home network it was set up on.</p>
-<p style="color:#99a396;font-size:14px">At home and still seeing this? Turn off iCloud Private Relay for your WiFi: Settings &gt; WiFi &gt; (i) &gt; Limit IP Address Tracking.</p></body>"""
-
 SANDBOX_CSP = "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads"
 
 
@@ -77,12 +73,20 @@ def network_of(ip: str) -> str:
     return ip
 
 
+# Each network (home WiFi, work, etc.) gets its own chats and files.
+SPACE = contextvars.ContextVar("space", default="default")
+
+
+def space_root():
+    return os.path.join(DATA, "spaces", SPACE.get())
+
+
 def files_root():
-    return os.path.join(DATA, "files")
+    return os.path.join(space_root(), "files")
 
 
 def chats_root():
-    return os.path.join(DATA, "chats")
+    return os.path.join(space_root(), "chats")
 
 
 def safe_path(p: str) -> str:
@@ -218,15 +222,9 @@ def web():
         return (fwd.split(",")[0].strip() if fwd else "") or (req.client.host if req.client else "")
 
     @api.middleware("http")
-    async def home_only(req: Request, call_next):
+    async def per_network(req: Request, call_next):
         net = network_of(caller_ip(req))
-        home = await lock.get.aio("home")
-        if home is None:
-            await lock.put.aio("home", net)
-            print("Locked to first network:", net)
-        elif net != home:
-            print("Blocked network:", net)
-            return HTMLResponse(BLOCKED, status_code=403)
+        SPACE.set(hashlib.sha256(net.encode()).hexdigest()[:16])
         return await call_next(req)
 
     @api.get("/")

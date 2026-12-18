@@ -1,11 +1,5 @@
 name: Deploy Ergo chat
-on:
-  workflow_dispatch:
-    inputs:
-      reset_home:
-        description: "Forget the home network (next device to open it becomes home)"
-        type: boolean
-        default: false
+on: workflow_dispatch
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -20,5 +14,3 @@ jobs:
           python-version: "3.12"
       - run: pip install "modal>=1.0,<2"
       - run: modal deploy ergo_chat.py
-      - if: ${{ inputs.reset_home }}
-        run: python -c "import modal; d=modal.Dict.from_name('ergo-chat-lock', create_if_missing=True); d.clear(); print('Home network forgotten')"
