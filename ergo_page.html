@@ -61,6 +61,14 @@ header{position:relative;z-index:2;display:flex;align-items:center;gap:6px;paddi
 .chip .tx{flex:1;min-width:0}.chip .tx small{display:block;font-size:12px;color:var(--mut)}
 .chip .tx span{display:block;font:13px ui-monospace,Menlo,monospace;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .chip .go{background:var(--v2);color:#fff;font-size:13px;font-weight:600;padding:7px 12px;border-radius:10px}
+.th{border-left:2px solid var(--s3);padding:2px 0 2px 12px;color:var(--mut);font-size:14px}
+.th summary{list-style:none;cursor:pointer;display:flex;align-items:center;gap:6px;color:var(--mut);font-size:13px;user-select:none}
+.th summary::-webkit-details-marker{display:none}
+.th summary::after{content:"›";transition:transform .25s var(--ease);display:inline-block}
+.th[open] summary::after{transform:rotate(90deg)}
+.th .tt{white-space:pre-wrap;margin-top:6px;line-height:1.5;max-height:50vh;overflow:auto;font-size:13.5px}
+.livebox{display:flex;flex-direction:column;gap:8px}
+.livebox .tt{white-space:pre-wrap;color:var(--mut);font-size:13.5px;line-height:1.5;max-height:9.5em;overflow:hidden;-webkit-mask-image:linear-gradient(transparent,#000 35%);mask-image:linear-gradient(transparent,#000 35%);border-left:2px solid var(--v2);padding-left:12px;display:flex;flex-direction:column;justify-content:flex-end}
 .meta{font-size:12px;color:var(--dim);margin-top:-6px}
 .in{animation:in .35s var(--ease) both}
 @keyframes in{from{opacity:0;transform:translateY(8px)}}
@@ -246,11 +254,19 @@ function renderMsg(m){
   if(m.role==='user')put(esc(m.content),'u',true);
   else if(m.role==='assistant'){
     if(m.error){put('<b>Something went wrong.</b><br>'+esc(m.content),'err');return}
+    if(m.reasoning){const d=put('<details class="th"><summary>Thought process'+(m.think_secs?' · '+m.think_secs+'s':'')+'</summary><div class="tt"></div></details>','');d.querySelector('.tt').textContent=m.reasoning}
     for(const tc of m.tool_calls||[]){let a={};try{a=JSON.parse(tc.function.arguments)}catch{}if(a.path)chip(tc.function.name,a.path)}
     if(m.content)put(md(m.content),'a')}}
 function metaText(c){return '$'+c.last_cost.toFixed(4)+(c.last_tokens?' · '+fmtTok(c.last_tokens)+' tokens':'')+' this reply'}
 function lastWasTool(){const m=chat?.messages?.[chat.messages.length-1];return !!m&&m.role==='tool'}
-function showTyping(){if($('typing'))return;const d=document.createElement('div');d.id='typing';d.className='typing in';d.innerHTML='<i><b></b><b></b><b></b></i><span>'+(lastWasTool()?'Building…':'Thinking…')+'</span>';log.appendChild(d)}
+function showTyping(){if($('typing'))return;const d=document.createElement('div');d.id='typing';d.className='livebox in';d.innerHTML='<div class="typing"><i><b></b><b></b><b></b></i><span>'+(lastWasTool()?'Building…':'Thinking…')+'</span></div><div class="tt" hidden></div><div class="a lc" hidden></div>';log.appendChild(d)}
+function drawLive(c){const t=$('typing');if(!t)return;const L=c.live||{};const lab=t.querySelector('.typing span');
+  const verb=L.content?'Writing…':L.reasoning?'Thinking…':(lastWasTool()?'Building…':'Thinking…');
+  lab.textContent=verb+(L.secs?' '+L.secs+'s':'')+(c.run_tokens?' · '+fmtTok(c.run_tokens)+' tokens':'');
+  const tt=t.querySelector('.tt'),lc=t.querySelector('.lc');const stick=nearBottom();
+  tt.hidden=!L.reasoning;if(L.reasoning)tt.textContent=L.reasoning.slice(-1200);
+  lc.hidden=!L.content;if(L.content)lc.innerHTML=md(L.content);
+  if(stick)log.scrollTop=log.scrollHeight}
 function setRunning(on){running=on;$('status').classList.toggle('run',on);$('stxt').textContent=on?'Working · keeps going if you leave':'Amazon Ergo';
   send.classList.toggle('stop',on);send.innerHTML=icon(on?'stop':'up');send.setAttribute('aria-label',on?'Stop':'Send');send.disabled=on?false:!q.value.trim();
   if(on){showTyping();requestAnimationFrame(()=>{if(nearBottom())log.scrollTop=log.scrollHeight})}else $('typing')?.remove()}
@@ -278,11 +294,11 @@ async function openChat(id){clearTimeout(timer);chatId=id;ls.set('ergo_chat',id)
 async function poll(){clearTimeout(timer);if(!chatId)return;const want=chatId;
   try{const c=await (await api('api/chats/'+want)).json();if(want!==chatId)return;chat=c;
     for(let i=shown;i<c.messages.length;i++)renderMsg(c.messages[i]);shown=c.messages.length;
-    if(c.status==='running'){setRunning(true);const t=$('typing')?.querySelector('span');if(t)t.textContent=(lastWasTool()?'Building…':'Thinking…')+(c.run_tokens?' · '+fmtTok(c.run_tokens)+' tokens':'')}
+    if(c.status==='running'){setRunning(true);drawLive(c)}
     else if(running){setRunning(false);if(c.last_cost)put(metaText(c),'meta')}
     loadUsage();
   }catch(e){}
-  if(running&&want===chatId)timer=setTimeout(poll,1400)}
+  if(running&&want===chatId)timer=setTimeout(poll,900)}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&chatId&&running)poll()});
 
 async function submit(){

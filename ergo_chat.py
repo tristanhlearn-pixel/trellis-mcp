@@ -22,6 +22,7 @@ image = (modal.Image.debian_slim(python_version="3.12")
          .add_local_file(os.path.join(HERE, "ergo_page.html"), "/root/ergo_page.html"))
 vol = modal.Volume.from_name("ergo-data", create_if_missing=True)
 stops = modal.Dict.from_name("ergo-stops", create_if_missing=True)
+live = modal.Dict.from_name("ergo-live", create_if_missing=True)
 DATA = os.environ.get("ERGO_DATA", "/data")
 MODEL = "amazon/ergo-1.0"
 MAX_STEPS = 30
@@ -182,6 +183,63 @@ def file_overview() -> str:
             "read_file before changing one):\n" + "\n".join(lines) + more)
 
 
+async def call_model_stream(key: str, messages: list, on_delta=None) -> dict:
+    """Streams from OpenRouter; calls on_delta(reasoning, content) as text arrives.
+    Returns a non-streaming-shaped response."""
+    import httpx
+    reasoning, content, calls, usage = [], [], {}, {}
+    payload = {"model": MODEL, "messages": messages, "tools": TOOLS, "stream": True,
+               "usage": {"include": True}, "reasoning": {"exclude": False}}
+    async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=20)) as c:
+        async with c.stream("POST", "https://openrouter.ai/api/v1/chat/completions",
+                            headers={"Authorization": f"Bearer {key}", "X-Title": "Ergo chat"},
+                            json=payload) as r:
+            if r.status_code != 200:
+                text = (await r.aread()).decode(errors="replace")
+                raise RuntimeError(f"OpenRouter {r.status_code}: {text[:400]}")
+            async for line in r.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                d = line[5:].strip()
+                if d == "[DONE]":
+                    break
+                try:
+                    j = json.loads(d)
+                except Exception:
+                    continue
+                if j.get("error"):
+                    e = j["error"]
+                    raise RuntimeError(str(e.get("message", e) if isinstance(e, dict) else e))
+                if j.get("usage"):
+                    usage = j["usage"]
+                for ch in j.get("choices") or []:
+                    delta = ch.get("delta") or {}
+                    changed = False
+                    if delta.get("reasoning"):
+                        reasoning.append(delta["reasoning"]); changed = True
+                    if delta.get("content"):
+                        content.append(delta["content"]); changed = True
+                    for tc in delta.get("tool_calls") or []:
+                        slot = calls.setdefault(tc.get("index", 0),
+                                                {"id": "", "type": "function",
+                                                 "function": {"name": "", "arguments": ""}})
+                        if tc.get("id"):
+                            slot["id"] = tc["id"]
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            slot["function"]["name"] += fn["name"]
+                        if fn.get("arguments"):
+                            slot["function"]["arguments"] += fn["arguments"]
+                    if changed and on_delta:
+                        await on_delta("".join(reasoning), "".join(content))
+    m = {"role": "assistant", "content": "".join(content)}
+    if reasoning:
+        m["reasoning"] = "".join(reasoning)
+    if calls:
+        m["tool_calls"] = [calls[i] for i in sorted(calls)]
+    return {"choices": [{"message": m}], "usage": usage}
+
+
 async def call_model(key: str, messages: list) -> dict:
     import httpx
     async with httpx.AsyncClient(timeout=httpx.Timeout(900, connect=20)) as c:
@@ -236,7 +294,8 @@ def save_chat(chat: dict):
 
 
 def model_messages(c):
-    msgs = [m for m in c["messages"][-80:] if not m.get("error")]
+    msgs = [{k: v for k, v in m.items() if k != "think_secs"}
+            for m in c["messages"][-80:] if not m.get("error")]
     # never start the window on an orphan tool result
     while msgs and msgs[0].get("role") == "tool":
         msgs.pop(0)
@@ -258,7 +317,27 @@ async def run_agent(space: str, cid: str, key: str):
             if await stops.get.aio(cid):
                 c["messages"].append({"role": "assistant", "content": "Stopped."})
                 break
-            j = await call_model(key, model_messages(c))
+            last = [0.0]
+            t0 = time.time()
+
+            async def on_delta(reasoning, content, _last=last, _t0=t0):
+                now = time.time()
+                if now - _last[0] < 0.4:
+                    return
+                _last[0] = now
+                try:
+                    await live.put.aio(cid, {"reasoning": reasoning[-4000:], "content": content[-4000:],
+                                             "secs": int(now - _t0)})
+                except Exception:
+                    pass
+            j = await call_model_stream(key, model_messages(c), on_delta)
+            try:
+                await live.pop.aio(cid)
+            except Exception:
+                pass
+            mm = j["choices"][0]["message"]
+            if mm.get("reasoning"):
+                mm["think_secs"] = int(time.time() - t0)
             u = j.get("usage") or {}
             step_cost = float(u.get("cost") or 0)
             step_tokens = int(u.get("total_tokens") or
@@ -291,10 +370,11 @@ async def run_agent(space: str, cid: str, key: str):
     except Exception as e:
         c["messages"].append({"role": "assistant", "content": str(e), "error": True})
     finally:
-        try:
-            await stops.pop.aio(cid)
-        except Exception:
-            pass
+        for d in (stops, live):
+            try:
+                await d.pop.aio(cid)
+            except Exception:
+                pass
         c["status"] = "idle"
         c["last_cost"] = total
         c["last_tokens"] = tokens
@@ -359,6 +439,11 @@ def web():
             return JSONResponse({"error": "not found"}, status_code=404)
         if c.get("status") == "running" and time.time() - c.get("updated", 0) > 900:
             c["status"] = "idle"
+        if c.get("status") == "running":
+            try:
+                c["live"] = live.get(cid)
+            except Exception:
+                pass
         return c
 
     @api.delete("/api/chats/{cid}")
