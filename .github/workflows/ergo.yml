@@ -1,0 +1,24 @@
+name: Deploy Ergo chat
+on: workflow_dispatch
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      MODAL_TOKEN_ID: ${{ secrets.MODAL_TOKEN_ID }}
+      MODAL_TOKEN_SECRET: ${{ secrets.MODAL_TOKEN_SECRET }}
+      OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+      CHAT_PASSWORD: ${{ secrets.CHAT_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check secrets
+        run: |
+          [ -n "$OPENROUTER_API_KEY" ] || { echo "OPENROUTER_API_KEY is EMPTY or missing"; exit 1; }
+          case "$OPENROUTER_API_KEY" in sk-or-*) ;; *) echo "OPENROUTER_API_KEY should start with sk-or-"; exit 1;; esac
+          [ ${#CHAT_PASSWORD} -ge 8 ] || { echo "CHAT_PASSWORD is missing or shorter than 8 characters"; exit 1; }
+          echo "Secrets look right"
+      - run: pip install "modal>=1.0,<2"
+      - run: modal deploy ergo_chat.py
