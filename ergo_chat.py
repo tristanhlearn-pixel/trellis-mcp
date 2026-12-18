@@ -21,6 +21,7 @@ image = (modal.Image.debian_slim(python_version="3.12")
          .pip_install("fastapi==0.115.14", "httpx==0.28.1")
          .add_local_file(os.path.join(HERE, "ergo_page.html"), "/root/ergo_page.html"))
 vol = modal.Volume.from_name("ergo-data", create_if_missing=True)
+stops = modal.Dict.from_name("ergo-stops", create_if_missing=True)
 DATA = os.environ.get("ERGO_DATA", "/data")
 MODEL = "amazon/ergo-1.0"
 MAX_STEPS = 30
@@ -95,6 +96,13 @@ def safe_path(p: str) -> str:
     if p in ("", ".") or p.startswith("..") or "/../" in f"/{p}/":
         raise ValueError(f"Bad path: {p!r}")
     return p
+
+
+def reload():
+    try:
+        vol.reload()
+    except Exception:
+        pass
 
 
 def commit():
@@ -205,13 +213,73 @@ def save_chat(chat: dict):
     commit()
 
 
+def model_messages(c):
+    msgs = [m for m in c["messages"][-80:] if not m.get("error")]
+    # never start the window on an orphan tool result
+    while msgs and msgs[0].get("role") == "tool":
+        msgs.pop(0)
+    return [{"role": "system", "content": SYSTEM + file_overview()}] + msgs
+
+
+async def run_agent(space: str, cid: str, key: str):
+    SPACE.set(space)
+    reload()
+    c = load_chat(cid)
+    if not c:
+        return
+    total = 0.0
+    try:
+        for _ in range(MAX_STEPS):
+            if await stops.get.aio(cid):
+                c["messages"].append({"role": "assistant", "content": "Stopped."})
+                break
+            j = await call_model(key, model_messages(c))
+            total += float((j.get("usage") or {}).get("cost") or 0)
+            m = j["choices"][0]["message"]
+            m = {k: v for k, v in m.items() if v not in (None, "", []) and k != "refusal"}
+            m["role"] = "assistant"
+            c["messages"].append(m)
+            calls = m.get("tool_calls") or []
+            for tc in calls:
+                fn = tc.get("function", {})
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except Exception:
+                    args = {}
+                result, _ = run_tool(fn.get("name", ""), args)
+                c["messages"].append({"role": "tool", "tool_call_id": tc.get("id"),
+                                      "content": result})
+            c["status"] = "running"
+            save_chat(c)
+            if not calls:
+                break
+        else:
+            c["messages"].append({"role": "assistant",
+                                  "content": "I stopped after a lot of steps. Say \"continue\" to keep going."})
+    except Exception as e:
+        c["messages"].append({"role": "assistant", "content": str(e), "error": True})
+    finally:
+        try:
+            await stops.pop.aio(cid)
+        except Exception:
+            pass
+        c["status"] = "idle"
+        c["last_cost"] = total
+        c["cost"] = c.get("cost", 0) + total
+        save_chat(c)
+
+
+@app.function(image=image, volumes={DATA: vol}, timeout=3600, max_containers=10)
+async def agent(space: str, cid: str, key: str):
+    await run_agent(space, cid, key)
+
+
 @app.function(image=image, volumes={DATA: vol}, max_containers=1, timeout=1800)
 @modal.concurrent(max_inputs=20)
 @modal.asgi_app()
 def web():
     from fastapi import FastAPI, Request
-    from fastapi.responses import (HTMLResponse, JSONResponse, Response,
-                                   StreamingResponse)
+    from fastapi.responses import HTMLResponse, JSONResponse, Response
 
     api = FastAPI()
     page_path = "/root/ergo_page.html" if os.path.exists("/root/ergo_page.html") \
@@ -235,6 +303,7 @@ def web():
     # ---------- chats ----------
     @api.get("/api/chats")
     def chats():
+        reload()
         out = []
         if os.path.isdir(chats_root()):
             for fn in os.listdir(chats_root()):
@@ -242,15 +311,21 @@ def web():
                     try:
                         c = load_chat(fn[:-5])
                         out.append({"id": c["id"], "title": c.get("title", "Chat"),
-                                    "updated": c.get("updated", 0)})
+                                    "updated": c.get("updated", 0),
+                                    "running": c.get("status") == "running"})
                     except Exception:
                         pass
         return sorted(out, key=lambda c: -c["updated"])
 
     @api.get("/api/chats/{cid}")
     def chat_get(cid: str):
+        reload()
         c = load_chat(cid) if cid.isalnum() else None
-        return c or JSONResponse({"error": "not found"}, status_code=404)
+        if not c:
+            return JSONResponse({"error": "not found"}, status_code=404)
+        if c.get("status") == "running" and time.time() - c.get("updated", 0) > 900:
+            c["status"] = "idle"
+        return c
 
     @api.delete("/api/chats/{cid}")
     def chat_delete(cid: str):
@@ -266,67 +341,32 @@ def web():
         if not key.startswith("sk-or-"):
             return JSONResponse({"error": "no key"}, status_code=401)
         body = await req.json()
+        text = str(body.get("message", "")).strip()
+        if not text:
+            return JSONResponse({"error": "empty"}, status_code=400)
+        reload()
         cid = str(body.get("chat_id") or "")
         c = load_chat(cid) if cid.isalnum() else None
+        if c and c.get("status") == "running" and time.time() - c.get("updated", 0) < 900:
+            return JSONResponse({"error": "busy"}, status_code=409)
         if not c:
-            text0 = str(body.get("message", ""))
-            c = {"id": uuid.uuid4().hex, "title": text0[:48] or "Chat",
-                 "messages": [], "cost": 0}
-        c["messages"].append({"role": "user", "content": str(body.get("message", ""))})
+            c = {"id": uuid.uuid4().hex, "title": text[:48], "messages": [], "cost": 0}
+        c["messages"].append({"role": "user", "content": text})
+        c["status"] = "running"
         save_chat(c)
+        await agent.spawn.aio(SPACE.get(), c["id"], key)
+        return {"id": c["id"], "title": c["title"]}
 
-        async def stream():
-            def ev(d):
-                return "data: " + json.dumps(d) + "\n\n"
-            yield ev({"type": "chat", "id": c["id"], "title": c["title"]})
-            total = 0.0
-            try:
-                for _ in range(MAX_STEPS):
-                    msgs = [{"role": "system", "content": SYSTEM + file_overview()}] + c["messages"][-80:]
-                    task = asyncio.create_task(call_model(key, msgs))
-                    while not task.done():
-                        try:
-                            await asyncio.wait_for(asyncio.shield(task), 15)
-                        except asyncio.TimeoutError:
-                            yield ": ping\n\n"
-                    j = task.result()
-                    total += float((j.get("usage") or {}).get("cost") or 0)
-                    m = j["choices"][0]["message"]
-                    m = {k: v for k, v in m.items() if v not in (None, "", [])
-                         and k not in ("refusal",)}
-                    m["role"] = "assistant"
-                    c["messages"].append(m)
-                    if m.get("content"):
-                        yield ev({"type": "text", "text": m["content"]})
-                    calls = m.get("tool_calls") or []
-                    if not calls:
-                        break
-                    for tc in calls:
-                        fn = tc.get("function", {})
-                        try:
-                            args = json.loads(fn.get("arguments") or "{}")
-                        except Exception:
-                            args = {}
-                        result, event = run_tool(fn.get("name", ""), args)
-                        c["messages"].append({"role": "tool", "tool_call_id": tc.get("id"),
-                                              "content": result})
-                        if event:
-                            yield ev({"type": "file", **event})
-                    save_chat(c)
-                else:
-                    yield ev({"type": "text", "text": "(Stopped after many steps. Say 'continue' to keep going.)"})
-            except Exception as e:
-                yield ev({"type": "error", "text": str(e)})
-            c["cost"] = c.get("cost", 0) + total
-            save_chat(c)
-            yield ev({"type": "done", "cost": total})
-
-        return StreamingResponse(stream(), media_type="text/event-stream",
-                                 headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+    @api.post("/api/stop/{cid}")
+    async def stop(cid: str):
+        if cid.isalnum():
+            await stops.put.aio(cid, True)
+        return {"ok": True}
 
     # ---------- files ----------
     @api.get("/api/files")
     def files():
+        reload()
         return list_all()
 
     @api.get("/api/file")
@@ -348,6 +388,7 @@ def web():
         return {"ok": True}
 
     def serve(path: str, download: bool):
+        reload()
         try:
             p = safe_path(path)
         except ValueError:
