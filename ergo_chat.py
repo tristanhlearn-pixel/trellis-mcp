@@ -197,6 +197,28 @@ async def call_model(key: str, messages: list) -> dict:
     return j
 
 
+def usage_path():
+    return os.path.join(space_root(), "usage.json")
+
+
+def read_usage():
+    try:
+        with open(usage_path()) as f:
+            return json.load(f)
+    except Exception:
+        return {"cost": 0.0, "tokens": 0}
+
+
+def add_usage(cost: float, tokens: int):
+    u = read_usage()
+    u["cost"] = u.get("cost", 0) + cost
+    u["tokens"] = u.get("tokens", 0) + tokens
+    os.makedirs(space_root(), exist_ok=True)
+    with open(usage_path(), "w") as f:
+        json.dump(u, f)
+    commit()
+
+
 def load_chat(cid: str):
     p = os.path.join(chats_root(), f"{cid}.json")
     if not os.path.exists(p):
@@ -228,13 +250,23 @@ async def run_agent(space: str, cid: str, key: str):
     if not c:
         return
     total = 0.0
+    tokens = 0
+    c["run_tokens"] = 0
+    c["run_cost"] = 0
     try:
         for _ in range(MAX_STEPS):
             if await stops.get.aio(cid):
                 c["messages"].append({"role": "assistant", "content": "Stopped."})
                 break
             j = await call_model(key, model_messages(c))
-            total += float((j.get("usage") or {}).get("cost") or 0)
+            u = j.get("usage") or {}
+            step_cost = float(u.get("cost") or 0)
+            step_tokens = int(u.get("total_tokens") or
+                              (u.get("prompt_tokens") or 0) + (u.get("completion_tokens") or 0))
+            total += step_cost
+            tokens += step_tokens
+            c["run_cost"], c["run_tokens"] = total, tokens
+            add_usage(step_cost, step_tokens)
             m = j["choices"][0]["message"]
             m = {k: v for k, v in m.items() if v not in (None, "", []) and k != "refusal"}
             m["role"] = "assistant"
@@ -265,6 +297,8 @@ async def run_agent(space: str, cid: str, key: str):
             pass
         c["status"] = "idle"
         c["last_cost"] = total
+        c["last_tokens"] = tokens
+        c["tokens"] = c.get("tokens", 0) + tokens
         c["cost"] = c.get("cost", 0) + total
         save_chat(c)
 
@@ -356,6 +390,18 @@ def web():
         save_chat(c)
         await agent.spawn.aio(SPACE.get(), c["id"], key)
         return {"id": c["id"], "title": c["title"]}
+
+    @api.get("/api/usage")
+    def usage():
+        reload()
+        return read_usage()
+
+    @api.post("/api/usage/reset")
+    def usage_reset():
+        with open(usage_path(), "w") as f:
+            json.dump({"cost": 0.0, "tokens": 0}, f)
+        commit()
+        return {"ok": True}
 
     @api.post("/api/stop/{cid}")
     async def stop(cid: str):

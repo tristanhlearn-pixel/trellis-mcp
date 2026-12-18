@@ -34,6 +34,14 @@ header{position:relative;z-index:2;display:flex;align-items:center;gap:6px;paddi
 .dot{width:6px;height:6px;border-radius:50%;background:var(--v);box-shadow:0 0 10px var(--v);display:inline-block}
 .title small.run .dot{animation:pulse 1.2s ease-in-out infinite}
 
+.budget{position:relative;z-index:2;margin:0 max(16px,env(safe-area-inset-right)) 4px max(16px,env(safe-area-inset-left));display:flex;flex-direction:column;gap:5px;background:none;text-align:left}
+.budget .lab{display:flex;justify-content:space-between;font-size:12px;color:var(--mut);font-variant-numeric:tabular-nums}
+.budget .lab b{color:var(--fg);font-weight:600}
+.track{height:6px;border-radius:4px;background:var(--s2);overflow:hidden}
+.fill{height:100%;width:0;border-radius:4px;background:linear-gradient(90deg,#7c3aed,#c084fc);box-shadow:0 0 12px var(--glow);transition:width .6s var(--ease),background .3s}
+.budget.warn .fill{background:linear-gradient(90deg,#c2410c,#fb923c)}
+.budget.over .fill{background:var(--red)}
+.budget.over .lab b{color:var(--red)}
 #log{position:relative;z-index:1;flex:1;overflow-y:auto;-webkit-overflow-scrolling:touch;padding:8px max(16px,env(safe-area-inset-right)) 24px max(16px,env(safe-area-inset-left));display:flex;flex-direction:column;gap:14px;scroll-behavior:smooth}
 .u{align-self:flex-end;max-width:84%;background:linear-gradient(135deg,#8b5cf6,#6d28d9);color:#fff;padding:10px 14px;border-radius:20px 20px 6px 20px;white-space:pre-wrap;overflow-wrap:anywhere;box-shadow:0 6px 24px -10px var(--glow)}
 .a{max-width:100%;overflow-wrap:anywhere}
@@ -150,6 +158,10 @@ textarea::placeholder{color:var(--dim)}
   <button class="ic press" id="bNew" aria-label="New chat"><svg><use href="#i-new"/></svg></button>
 </header>
 
+<button class="budget press" id="budget" aria-label="Spending">
+  <div class="lab"><span><b id="bSpent">$0.00</b> of $8.00</span><span id="bTok">0 tokens</span></div>
+  <div class="track"><div class="fill" id="bFill"></div></div>
+</button>
 <main id="log"></main>
 
 <div class="composer"><div class="box">
@@ -190,6 +202,13 @@ const isHtml=p=>/\.html?$/i.test(p);
 const icon=n=>'<svg><use href="#i-'+n+'"/></svg>';
 let chatId=ls.get('ergo_chat',null),chat=null,shown=0,running=false,timer=null,sending=false;
 
+const BUDGET=8;
+const fmtTok=n=>n>=1e6?(n/1e6).toFixed(2)+'M':n>=1e3?(n/1e3).toFixed(1)+'k':String(n|0);
+let usage={cost:0,tokens:0};
+function drawUsage(){const c=usage.cost||0,pct=Math.min(100,c/BUDGET*100);
+  $('bSpent').textContent='$'+c.toFixed(c<1?3:2);$('bTok').textContent=fmtTok(usage.tokens||0)+' tokens'+(running&&chat?.run_tokens?' · this reply '+fmtTok(chat.run_tokens):'');
+  $('bFill').style.width=pct+'%';$('budget').classList.toggle('warn',pct>=75&&pct<100);$('budget').classList.toggle('over',pct>=100)}
+async function loadUsage(){try{usage=await (await api('api/usage')).json()}catch{}drawUsage()}
 function toast(t){const e=$('toast');e.textContent=t;e.classList.add('on');clearTimeout(toast.t);toast.t=setTimeout(()=>e.classList.remove('on'),2600)}
 function getKey(){return ls.get('ergo_key','')}
 function setKeyState(){const k=getKey();$('keyState').textContent=k?'API key ••••'+k.slice(-4):'No API key yet'}
@@ -229,6 +248,7 @@ function renderMsg(m){
     if(m.error){put('<b>Something went wrong.</b><br>'+esc(m.content),'err');return}
     for(const tc of m.tool_calls||[]){let a={};try{a=JSON.parse(tc.function.arguments)}catch{}if(a.path)chip(tc.function.name,a.path)}
     if(m.content)put(md(m.content),'a')}}
+function metaText(c){return '$'+c.last_cost.toFixed(4)+(c.last_tokens?' · '+fmtTok(c.last_tokens)+' tokens':'')+' this reply'}
 function lastWasTool(){const m=chat?.messages?.[chat.messages.length-1];return !!m&&m.role==='tool'}
 function showTyping(){if($('typing'))return;const d=document.createElement('div');d.id='typing';d.className='typing in';d.innerHTML='<i><b></b><b></b><b></b></i><span>'+(lastWasTool()?'Building…':'Thinking…')+'</span>';log.appendChild(d)}
 function setRunning(on){running=on;$('status').classList.toggle('run',on);$('stxt').textContent=on?'Working · keeps going if you leave':'Amazon Ergo';
@@ -246,7 +266,7 @@ function renderChat(){
   if(!chat||!chat.messages.length){hero();setRunning(false);return}
   log.style.scrollBehavior='auto';
   for(const m of chat.messages)renderMsg(m);shown=chat.messages.length;
-  if(chat.status!=='running'&&chat.last_cost)put('$'+chat.last_cost.toFixed(4)+' this reply','meta');
+  if(chat.status!=='running'&&chat.last_cost)put(metaText(chat),'meta');
   setRunning(chat.status==='running');log.scrollTop=log.scrollHeight;log.style.scrollBehavior='';
   if(running)poll()}
 
@@ -258,8 +278,9 @@ async function openChat(id){clearTimeout(timer);chatId=id;ls.set('ergo_chat',id)
 async function poll(){clearTimeout(timer);if(!chatId)return;const want=chatId;
   try{const c=await (await api('api/chats/'+want)).json();if(want!==chatId)return;chat=c;
     for(let i=shown;i<c.messages.length;i++)renderMsg(c.messages[i]);shown=c.messages.length;
-    if(c.status==='running'){setRunning(true);const t=$('typing')?.querySelector('span');if(t)t.textContent=lastWasTool()?'Building…':'Thinking…'}
-    else if(running){setRunning(false);if(c.last_cost)put('$'+c.last_cost.toFixed(4)+' this reply','meta')}
+    if(c.status==='running'){setRunning(true);const t=$('typing')?.querySelector('span');if(t)t.textContent=(lastWasTool()?'Building…':'Thinking…')+(c.run_tokens?' · '+fmtTok(c.run_tokens)+' tokens':'')}
+    else if(running){setRunning(false);if(c.last_cost)put(metaText(c),'meta')}
+    loadUsage();
   }catch(e){}
   if(running&&want===chatId)timer=setTimeout(poll,1400)}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&chatId&&running)poll()});
@@ -325,5 +346,7 @@ $('segApp').onclick=()=>isHtml(pvPath)&&showView('app');$('segCode').onclick=()=
 $('pvDl').onclick=()=>{location.href='dl/'+enc(pvPath)};
 $('pvClose').onclick=()=>{$('pv').classList.remove('on');$('pv').setAttribute('aria-hidden','true');setTimeout(()=>{$('frame').src='about:blank'},420)};
 
-setKeyState();openChat(chatId);
+$('budget').onclick=async()=>{const b=$('budget');if(!b.dataset.sure){b.dataset.sure=1;toast('Tap the bar again to reset the tracker to $0');setTimeout(()=>delete b.dataset.sure,3000);return}
+  delete b.dataset.sure;try{await api('api/usage/reset',{method:'POST'});usage={cost:0,tokens:0};drawUsage();toast('Tracker reset')}catch{toast('Could not reset')}};
+setKeyState();openChat(chatId);loadUsage();
 </script></body></html>
